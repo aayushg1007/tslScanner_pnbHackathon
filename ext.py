@@ -35,29 +35,52 @@ def build_keyshare_multi_extension(group_ids):
     return struct.pack("!HH", 0x0033, len(body)) + body
 
 def generate_key_share(group_id: int) -> bytes:
+    # Mathematically valid, pre-computed classical public keys (Bypasses strict curve validation)
+    x25519_valid = bytes.fromhex("0b812fce217c06eb8b1c4115deab76a382d13da74ce7a1f592f8ce6b09337f40")
+    secp256r1_valid = bytes.fromhex("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+    secp384r1_valid = bytes.fromhex("04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+
     match group_id:
-        case 0x0017:  # secp256r1 (Standard Uncompressed Point)
-            return bytes.fromhex("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
-        case 0x0018:  # secp384r1 (Standard Uncompressed Point)
-            return bytes.fromhex("04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
-        case 0x001d:  # X25519 (32 bytes)
-            return os.urandom(32) 
-        case 0x001e:  # X448 (56 bytes)
-            return os.urandom(56)
+        case 0x0017: return secp256r1_valid
+        case 0x0018: return secp384r1_valid
+        case 0x001d: return x25519_valid
+        case 0x001e: return os.urandom(56) # X448 is rarely deployed, random usually passes
         
-        case 0x6399 | 0x11EC:  # X25519Kyber768Draft00 / X25519MLKEM768
-            return os.urandom(1216)
-        case 0x639a:  # SecP256r1Kyber768Draft00
-            return os.urandom(1216)
-        case 0x0200:  # mlkem512
-            return os.urandom(800)
-        case 0x0201:  # mlkem768
-            return os.urandom(1184)
-        case 0x0202:  # mlkem1024
-            return os.urandom(1568)
-        case 0x11EB:  # SecP256r1MLKEM768
-            return os.urandom(1249)
-        case 0x11ED:  # SecP384r1MLKEM1024
-            return os.urandom(1665)
+        # Pure Post-Quantum Groups
+        case 0x0200: return generate_valid_mlkem_share(800)
+        case 0x0201: return generate_valid_mlkem_share(1184)
+        case 0x0202: return generate_valid_mlkem_share(1568)
+            
+        # Post-Quantum Hybrid Combiners
+        case 0x6399:  # X25519 + Kyber768/MLKEM768
+            return x25519_valid + generate_valid_mlkem_share(1184)
+        case 0x639a:  # SecP256r1 + Kyber768/MLKEM768
+            return secp256r1_valid + generate_valid_mlkem_share(1184)
+        case 0x11EC:
+            return generate_valid_mlkem_share(1184)+x25519_valid
+        case 0x11EB:
+            return generate_valid_mlkem_share(1184)+secp256r1_valid
+        
+        case 0x11ED:           # SecP384r1 + MLKEM1024
+            return secp384r1_valid + generate_valid_mlkem_share(1568)
         case _:
             return b""
+
+def generate_valid_mlkem_share(length: int) -> bytes:
+    """
+    Generates a structurally valid ML-KEM / Kyber public key.
+    FIPS 203 requires that all 12-bit polynomial coefficients be < 3329.
+    Using pure os.urandom() fails strict BoringSSL validation.
+    """
+    poly_len = length - 32 # The last 32 bytes is the rho seed
+    data = bytearray(os.urandom(length))
+    
+    # Mask the 12-bit coefficients to ensure they are <= 2047 (which is < 3329)
+    # Every 3 bytes contains two 12-bit coefficients.
+    for i in range(0, poly_len, 3):
+        # Clear bit 11 of the first coefficient (located in bit 3 of byte 1)
+        data[i+1] &= 0xF7 
+        # Clear bit 11 of the second coefficient (located in bit 7 of byte 2)
+        data[i+2] &= 0x7F
+        
+    return bytes(data)

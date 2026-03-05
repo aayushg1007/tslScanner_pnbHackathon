@@ -4,8 +4,6 @@ import asyncio
 
 def parse_server_hello(data):
     if not data: return None
-
-    # CRITICAL FIX: Handle TLS Alert messages. Previously, this would return None and break the scan.
     if data[0] == TLSRecordType.ALERT:
         if len(data) >= 7:
             return {
@@ -35,6 +33,7 @@ def parse_server_hello(data):
 
     if ptr + 1 > len(data): return None
     session_id_len = data[ptr]
+    session_id = data[ptr+1:ptr+1+session_id_len]
     ptr += 1 + session_id_len
 
     if ptr + 3 > len(data): return None
@@ -47,14 +46,14 @@ def parse_server_hello(data):
             "cipher_suite": hex(cipher_suite),
             "selected_group": None, 
             "tls_version": None,  
-            "downgrade_marker": downgrade
+            "downgrade_marker": downgrade,
         }
 
     ext_len = struct.unpack("!H", data[ptr:ptr+2])[0]
     ptr += 2
     end = min(ptr + ext_len, len(data))
 
-    selected_group, supported_version = None, None
+    selected_group, supported_version, cookie = None, None, None
     while ptr + 4 <= end:
         ext_type = struct.unpack("!H", data[ptr:ptr+2])[0]
         ext_size = struct.unpack("!H", data[ptr+2:ptr+4])[0]
@@ -65,6 +64,8 @@ def parse_server_hello(data):
             supported_version = struct.unpack("!H", ext_data[0:2])[0]
         if ext_type == TLSExtension.KEY_SHARE and len(ext_data) >= 2:
             selected_group = struct.unpack("!H", ext_data[0:2])[0]
+        if ext_type == TLSExtension.COOKIE:
+            cookie = ext_data
         ptr += 4 + ext_size
 
     return {
@@ -72,7 +73,8 @@ def parse_server_hello(data):
         "cipher_suite": hex(cipher_suite) if cipher_suite else None,
         "selected_group": hex(selected_group) if selected_group else None,
         "tls_version": hex(supported_version) if supported_version else None,
-        "downgrade_marker": downgrade
+        "cookie": cookie,
+        "downgrade_marker": downgrade,
     }
 
 def detect_downgrade_marker(random_bytes):
@@ -81,8 +83,12 @@ def detect_downgrade_marker(random_bytes):
     return None
 
 
-async def async_send_probe(host, port, payload, timeout=3.0):
+async def async_send_probe(host, port, payload, timeout=3.0, debug=False):
     try:
+        if debug:
+            print(f"\n[DEBUG] Sending {len(payload)} bytes to {host}:{port}")
+            print(f"[DEBUG] Payload: {payload.hex()}")
+
         reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
         writer.write(payload)
         await writer.drain()
@@ -95,6 +101,10 @@ async def async_send_probe(host, port, payload, timeout=3.0):
                 response += chunk
             except asyncio.TimeoutError: break
             except Exception: break
+
+        if debug:
+            print(f"[DEBUG] Received {len(response)} bytes")
+            print(f"[DEBUG] Response: {response.hex()}")
 
         try:
             writer.close()

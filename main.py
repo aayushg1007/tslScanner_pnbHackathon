@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-
+import uuid
+from datetime import datetime, timezone
 import socket
-import struct
-import os
 import json
 import asyncio
 import ssl
@@ -12,10 +11,11 @@ from tools import *
 
 import tls13
 import tls12
+import ext
 
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
-
+from cryptography.hazmat.primitives.asymmetric import rsa, ec, dsa, ed25519, ed448
 
 
 async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
@@ -46,16 +46,33 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
     cert = x509.load_der_x509_certificate(der_cert, default_backend())
     public_key = cert.public_key()
 
-    print(f"    [Cert] Subject: {cert.subject.rfc4514_string()}")
-    return {
-        "subject": cert.subject.rfc4514_string(),
-        "issuer": cert.issuer.rfc4514_string(),
-        "not_valid_before": cert.not_valid_before_utc.isoformat(),
-        "not_valid_after": cert.not_valid_after_utc.isoformat(),
-        "public_key_algorithm": public_key.__class__.__name__,
-        "key_size": public_key.key_size if hasattr(public_key, 'key_size') else "N/A"
-    }
+    # Determine public key algorithm/curve name
+    if isinstance(public_key, rsa.RSAPublicKey):
+        pk_alg = "RSA"
+    elif isinstance(public_key, ec.EllipticCurvePublicKey):
+        pk_alg = public_key.curve.name
+    elif isinstance(public_key, ed25519.Ed25519PublicKey):
+        pk_alg = "Ed25519"  
+    elif isinstance(public_key, ed448.Ed448PublicKey):
+        pk_alg = "Ed448"
+    elif isinstance(public_key, dsa.DSAPublicKey):
+        pk_alg = "DSA"
+    else:
+        pk_alg = "Unknown"
 
+    cert_details = {
+        "serial_number": hex(cert.serial_number),
+        "subjectName": cert.subject.rfc4514_string(),
+        "issuerName": cert.issuer.rfc4514_string(),
+        "not_valid_before": cert.not_valid_before_utc.isoformat()+"Z",
+        "not_valid_after": cert.not_valid_after_utc.isoformat()+"Z",
+        "certificateFormat": "X.509",
+        "certificateFileExtension": "der",
+        "public_key_algorithm": pk_alg,
+        "public_key_size": public_key.key_size if hasattr(public_key, 'key_size') else "N/A",
+        "signature_algorithm": cert.signature_algorithm_oid._name.upper()
+    }
+    return cert_details
 # =========================
 # ENUMERATION & SCANNING
 # =========================
@@ -69,7 +86,7 @@ async def enumerate_tls13_groups_async(host, port):
 
     while available_groups:
         probe_share = [0x001d] if 0x001d in available_groups else [available_groups[0]]
-        hello = tls13.build_client_hello(
+        hello, orig_rand, orig_sess = tls13.build_client_hello(
             hostname=host,
             supported_groups=available_groups, 
             keyshare_groups=probe_share, 
@@ -88,15 +105,20 @@ async def enumerate_tls13_groups_async(host, port):
             name = group_names.get(requested_group_id, requested_groups_hex)
             print(f"    [HRR Triggered] Server requested large PQC share for: {name}")
 
-            hello_retry = tls13.build_client_hello(host,
-                supported_groups=available_groups, 
-                keyshare_groups=[requested_group_id], 
-                cipher_ids=[0x1301, 0x1302, 0x1303]
+            retry = tls13.build_tls13_retry_hello(
+                hostname=host,
+                supported_groups=available_groups,
+                requested_group=requested_group_id,
+                cipher_ids=[0x1301, 0x1302, 0x1303],
+                original_random=orig_rand,
+                original_session_id=orig_sess,
+                cookie_data=parsed.get("cookie")
             )
-            response = await async_send_probe(host, port, hello_retry)
-            parsed = parse_server_hello(response) if response else None
 
-        if parsed and not parsed.get("alert") and parsed.get("selected_group"):
+            response = await async_send_probe(host, port, retry)
+            parsed = parse_server_hello(response)
+
+        if parsed and not parsed.get("alert") and parsed.get("cipher_suite"):
             negotiated_group_hex = parsed.get("selected_group")
             negotiated_group_id = int(negotiated_group_hex, 16)
 
@@ -110,7 +132,8 @@ async def enumerate_tls13_groups_async(host, port):
             else:
                 break
         else:
-            break
+            if parsed and parsed.get("alert"):
+                break
 
     # Step 5: Mark whatever is left in our list as rejected
     for gid in available_groups:
@@ -171,7 +194,7 @@ async def enumerate_tls13_ciphers_async(host, port, anchor_group_id):
     while available_cipher_ids:
         # 1. Build ClientHello using the anchor group.
         # We offer ALL remaining ciphers to force the server to pick its highest preference.
-        hello = tls13.build_client_hello(
+        hello, _, _ = tls13.build_client_hello(
             hostname=host,
             supported_groups=[anchor_group_id], 
             keyshare_groups=[anchor_group_id], # Provide the exact key share for the anchor
@@ -215,7 +238,8 @@ async def default_tls13_negotiation_async(host, port, group_ids=None, cipher_ids
     gids = group_ids if group_ids else list(GROUPS.values())
     cids = cipher_ids if cipher_ids else list(TLS13_CIPHERS.values())
     
-    hello = tls13.build_client_hello(host, gids, cids)
+    keyshare = [0x001d] if 0x001d in gids else [gids[0]]
+    hello, _, _ = tls13.build_client_hello(host, gids, keyshare, cids)
     response = await async_send_probe(host, port, hello)
     parsed = parse_server_hello(response) if response else None
     print(f"    [Default] Negotiated: {parsed.get('cipher_suite') if parsed else 'None'} / Group: {parsed.get('selected_group') if parsed else 'None'}")
@@ -337,7 +361,7 @@ async def test_handshake_rejection(host):
     
     # Send a ClientHello with an INVALID Cipher Suite (0xFFFF)
     # This forces the server to return a TLS Alert (0x15)
-    hello = tls13.build_client_hello(
+    hello, _, _ = tls13.build_client_hello(
         hostname=host, 
         supported_groups=[0x001d], 
         keyshare_groups=[0x001d], 
@@ -353,95 +377,320 @@ async def test_handshake_rejection(host):
 # EVALUATION & RUN
 # =========================
 
-def generate_cbom_and_evaluate(host, asset_inventory):
-    cbom_report = {"target_asset": host, "endpoints": []}
+# =========================
+# CYCLONEDX CBOM GENERATION
+# =========================
+
+# =========================
+# CYCLONEDX CBOM GENERATION
+# =========================
+
+def format_identifiers(hex_val):
+    """Converts an integer ID like 0x1302 into standard CycloneDX ['0x13', '0x02']"""
+    if not isinstance(hex_val, int):
+        hex_val = int(hex_val, 16)
+    hex_str = f"{hex_val:04x}"
+    return [f"0x{hex_str[0:2].upper()}", f"0x{hex_str[2:4].upper()}"]
+
+
+def generate_cbom(host, asset_inventory):
+    bom_serial = f"urn:uuid:{uuid.uuid4()}"
+    timestamp = datetime.now(timezone.utc).isoformat()
+    
+    cbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "serialNumber": bom_serial,
+        "version": 1,
+        "metadata": {
+            "timestamp": timestamp,
+            "component": {
+                "type": "application",
+                "name": "tls scanner results for " + host,
+                "bom-ref": f"target-{host}",
+                "version": "1.0"
+            }
+        },
+        "components": [],
+        "dependencies": [{"ref": f"target-{host}", "dependsOn": []}]
+    }
+    
+    added_algorithms = set()
 
     for port, data in asset_inventory.items():
-        tls_data = data.get("tls13_capabilities", {})
+        protocol_ref_13 = f"crypto/protocol/tls@1.3-{port}"
+        protocol_ref_12 = f"crypto/protocol/tls@1.2-{port}"
+        cert_ref = f"crypto/certificate/{host}-{port}"
+        
+        tls13_data = data.get("tls13_capabilities", {})
         tls12_data = data.get("tls12_capabilities", {})
         cert_data = data.get("certificate_details") or {}
-        negotiation = tls_data.get("default_negotiation") or {}
-
-        endpoint_cbom = {
-            "port": port,
-            "tls_version": negotiation.get("tls_version", "Unknown"),
-            "cipher_suite": negotiation.get("cipher_suite", "Unknown"),
-            "default_key_exchange": negotiation.get("selected_group", "Unknown"),
-            "supported_pqc_groups": [],
-            "supported_classical_groups": [],
-            "tls12_key_exchange_params": {},
-            "certificate": cert_data
-        }
-
-        group_caps = tls_data.get("group_capabilities", {})
-        for group_name, result in group_caps.items():
-            if isinstance(result, dict):
-                if "Kyber" in group_name or "ML-KEM" in group_name:
-                    endpoint_cbom["supported_pqc_groups"].append(group_name)
-                else:
-                    endpoint_cbom["supported_classical_groups"].append(group_name)
-
-        for cipher_name, result in tls12_data.items():
-            if result.get("status") == "Accepted":
-                params = result.get("key_exchange_params")
-                if params and params.get("type") != "Static-RSA":
-                    endpoint_cbom["tls12_key_exchange_params"][cipher_name] = params
-
-        # Bug Fix: hex(0x0304) is "0x304", not "0x0304"
-        tls13_supported = negotiation.get("tls_version") == "0x304"
         
-        # Bug Fix: Verify it's a dict so we don't accidentally count "Rejected" strings as vulnerable
-        tls12_supported = any(res.get("status") == "Accepted" for res in tls12_data.values())
+        ordered_tls13_groups = [n for n, r in tls13_data.get("group_capabilities", {}).items() if isinstance(r, dict) and r.get("accepted") is not False and not r.get("alert")]
+        ordered_tls13_ciphers = [n for n, r in tls13_data.get("cipher_capabilities", {}).items() if isinstance(r, dict) and r.get("accepted") is not False and not r.get("alert")]
+        ordered_tls12_ciphers = [n for n, r in tls12_data.items() if isinstance(r, dict) and r.get("accepted") is not False and not r.get("alert")]
 
-        # Check for Static RSA (No Forward Secrecy).
-        # This check correctly identifies ciphers like 'TLS_RSA_WITH_...' while excluding
-        # 'TLS_DHE_RSA_...' and 'TLS_ECDHE_RSA_...' because "DHE" is a substring of "ECDHE".
-        static_rsa_exposed = any(
-            res.get("status") == "Accepted" and "RSA" in name and "DHE" not in name for name, res in tls12_data.items()
-        )
+        # ==========================================
+        # 1. Map X.509 Certificate Component
+        # ==========================================
+        if cert_data:
+            cbom["components"].append({
+                "type": "cryptographic-asset",
+                "name": cert_data.get("subject", host),
+                "bom-ref": cert_ref,
+                "cryptoProperties": {
+                    "assetType": "certificate",
+                    "certificateProperties": {
+                        "subjectName": cert_data.get("subject", "Unknown"),
+                        "issuerName": cert_data.get("issuer", "Unknown"),
+                        "notValidBefore": cert_data.get("not_valid_before"),
+                        "notValidAfter": cert_data.get("not_valid_after"),
+                        "certificateFormat": cert_data.get("certificateFormat", "Unknown"),
+                        "subjectPublicKeyRef": cert_data.get("public_key_algorithm", "Unknown"),
+                        "signatureAlgorithmRef": cert_data.get("signature_algorithm", "Unknown")
 
-        endpoint_cbom["tls12_supported"] = tls12_supported
-        endpoint_cbom["static_rsa_exposed"] = static_rsa_exposed
-        endpoint_cbom["downgrade_vulnerable"] = tls13_supported and tls12_supported and static_rsa_exposed
+                    }
+                }
+            })
+            
+            cert_key_type = cert_data.get("public_key_algorithm", "Unknown")
 
-        # Labeling Logic (Aligned with Hackathon rules)
-        is_pqc_ready = len(endpoint_cbom["supported_pqc_groups"]) > 0
-        default_group_hex = negotiation.get("selected_group")
-        negotiated_pqc = default_group_hex in ["0x6399", "0x639a"]
+            if cert_key_type in CYCLONEDX_ASSET_MAP:
+                asset_info = CYCLONEDX_ASSET_MAP.get(cert_key_type, CYCLONEDX_ASSET_MAP["Unknown"])
+                fam_info = CYCLONEDX_FAMILIES.get(asset_info["family"], CYCLONEDX_FAMILIES["Unknown"])
+                cert_alg_ref = f"crypto/algorithm/{cert_key_type.lower()}"
+                if cert_alg_ref not in added_algorithms:
+                    cbom["components"].append({
+                        "type": "cryptographic-asset",
+                        "name": cert_key_type,
+                        "bom-ref": cert_alg_ref,
+                        "cryptoProperties": {
+                            "assetType": "algorithm",
+                            "algorithmProperties": {
+                                "algorithmFamily": cert_key_type,
+                                "primitive": asset_info.get("primitive", "Unknown"),
+                                "executionEnvironment": "software-plain-ram",
+                                "certificationLevel": ["none"],
+                                "cryptoFunctions": fam_info["functions"],
+                                "nistQuantumSecurityLevel": 0
+                            }
+                        }
+                    })
+                    added_algorithms.add(cert_alg_ref)
 
-        evaluation = {}
+        # ==========================================
+        # 2. Key Exchange Groups Mapping (TLS 1.3)
+        # ==========================================
+        
+        for group in ordered_tls13_groups:
+            asset_info = CYCLONEDX_ASSET_MAP.get(group, CYCLONEDX_ASSET_MAP["Unknown"])
+            fam_info = CYCLONEDX_FAMILIES.get(asset_info["family"], CYCLONEDX_FAMILIES["Unknown"])
+            
+            alg_ref = f"crypto/algorithm/{group.lower()}"
+            if alg_ref not in added_algorithms:
+                cbom["components"].append({
+                    "type": "cryptographic-asset",
+                    "name": group,
+                    "bom-ref": alg_ref,
+                    "cryptoProperties": {
+                        "assetType": "algorithm",
+                        "algorithmProperties": {
+                            "algorithmFamily": asset_info["family"],
+                            "primitive": asset_info.get("primitive", "Unknown"),
+                            "executionEnvironment": "software-plain-ram",
+                            "certificationLevel": ["none"],
+                            "cryptoFunctions": fam_info["functions"],
+                            "nistQuantumSecurityLevel": asset_info["nist_level"]
+                        }
+                    }
+                })
+                added_algorithms.add(alg_ref)
 
-        if negotiated_pqc and not tls12_supported:
-            evaluation["status_label"] = "Fully Quantum Safe"
-            evaluation["actionable_recommendation"] = "Hybrid PQC enforced and classical downgrade vectors successfully disabled."
-        elif negotiated_pqc and tls12_supported:
-            evaluation["status_label"] = "Vulnerable to HNDL (Downgrade Risk)"
-            evaluation["actionable_recommendation"] = "CRITICAL: PQC is active, but TLS 1.2 is enabled. An attacker can force a classical connection. Disable TLS 1.2."
-        elif is_pqc_ready:
-            evaluation["status_label"] = "Post Quantum Cryptography (PQC) Ready"
-            evaluation["actionable_recommendation"] = "PQC is supported but not configured as the default priority. Update server preferences."
-        elif not tls13_supported and tls12_supported:
-            evaluation["status_label"] = "Highly Vulnerable to HNDL"
-            evaluation["actionable_recommendation"] = "CRITICAL: Server is running legacy TLS 1.2 exclusively. Upgrade infrastructure immediately."
-        else:
-            evaluation["status_label"] = "Vulnerable to HNDL"
-            evaluation["actionable_recommendation"] = "No Post-Quantum extensions detected. Upgrade cryptographic libraries to support ML-KEM."
+        # ==========================================
+        # 3. TLS Suite Deconstruction (TLS 1.3 & 1.2)
+        # ==========================================
+        
+        # Helper function to deconstruct suites and build dependencies
+        def process_cipher_suites(ciphers_list, cipher_id_dict):
+            suites_array = []
+            for c_name in ciphers_list:
+                c_id = cipher_id_dict.get(c_name, 0x0000)
+                sub_algorithms = TLS_SUITE_DECONSTRUCTION.get(c_id, [c_name])
+                suite_alg_refs = []
+                
+                for sub_alg in sub_algorithms:
+                    asset_info = CYCLONEDX_ASSET_MAP.get(sub_alg, CYCLONEDX_ASSET_MAP["Unknown"])
+                    fam_info = CYCLONEDX_FAMILIES.get(asset_info["family"], CYCLONEDX_FAMILIES["Unknown"])
+                    alg_ref = f"crypto/algorithm/{sub_alg.lower()}"
+                    suite_alg_refs.append(alg_ref)
+                    
+                    if alg_ref not in added_algorithms:
+                        cbom["components"].append({
+                            "type": "cryptographic-asset",
+                            "name": sub_alg,
+                            "bom-ref": alg_ref,
+                            "cryptoProperties": {
+                                "assetType": "algorithm",
+                                "algorithmProperties": {
+                                    "algorithmFamily": asset_info["family"],
+                                    "primitive": asset_info.get("primitive", "Unknown"),
+                                    "executionEnvironment": "software-plain-ram",
+                                    "certificationLevel": ["none"],
+                                    "cryptoFunctions": fam_info["functions"],
+                                    "nistQuantumSecurityLevel": asset_info["nist_level"]
+                                }
+                            }
+                        })
+                        added_algorithms.add(alg_ref)
 
-        cbom_report["endpoints"].append({
-            "inventory_discovery": endpoint_cbom,
-            "quantum_evaluation": evaluation
-        })
+                suites_array.append({
+                    "name": c_name,
+                    "identifiers": format_identifiers(c_id),
+                    "algorithms": suite_alg_refs
+                })
+            return suites_array
 
-    return cbom_report
+        # Map TLS 1.3 Protocol
+        if ordered_tls13_groups and ordered_tls13_ciphers:
+            cipher_suites_array_13 = process_cipher_suites(ordered_tls13_ciphers, TLS13_CIPHERS)
+            default_group_ref = f"crypto/algorithm/{ordered_tls13_groups[0].lower()}"
+            default_cipher_ref = f"crypto/algorithm/{ordered_tls13_ciphers[0].lower()}"
+            cbom["components"].append({
+                "type": "cryptographic-asset",
+                "name": "TLSv1.3",
+                "bom-ref": protocol_ref_13,
+                "cryptoProperties": {
+                    "assetType": "protocol",
+                    "protocolProperties": {
+                        "type": "tls",
+                        "version": "1.3",
+                        "cipherSuites": cipher_suites_array_13,
+                        "cryptoRefArray": [cert_ref] if cert_data else []
+                    }
+                },
+                "properties": [
+                    {
+                        "name" : "defaultNegotiatedCipher",
+                        "ref": default_cipher_ref
+                    },
+                    {
+                        "name" : "defaultNegotiatedGroup",
+                        "ref": default_group_ref
+                    }
+                ]
+            })
+            
+            cbom["dependencies"][0]["dependsOn"].append(protocol_ref_13)
+            group_refs = [f"crypto/algorithm/{g.lower()}" for g in ordered_tls13_groups]
+            if group_refs:
+                cbom["dependencies"].append({"ref": protocol_ref_13, "dependsOn": group_refs})
+
+        # Map TLS 1.2 Protocol
+        if ordered_tls12_ciphers:
+            cipher_suites_array_12 = process_cipher_suites(ordered_tls12_ciphers, TLS12_CIPHERS)
+
+            cbom["components"].append({
+                "type": "cryptographic-asset",
+                "name": "TLSv1.2",
+                "bom-ref": protocol_ref_12,
+                "cryptoProperties": {
+                    "assetType": "protocol",
+                    "protocolProperties": {
+                        "type": "tls",
+                        "version": "1.2",
+                        "cipherSuites": cipher_suites_array_12,
+                        "cryptoRefArray": [cert_ref] if cert_data else []
+                    }
+                }
+            })
+            
+            cbom["dependencies"][0]["dependsOn"].append(protocol_ref_12)
+
+    # Note: Retain your existing hackathon evaluation label logic here and map to cbom["metadata"]["component"]["properties"]
+    
+    return cbom
+
+def evaluate_cbom(cbom):
+    print("\n[EVALUATION] Analyzing CBOM for Cryptographic Posture...")
+    
+    components = cbom.get("components", [])
+    
+    tls13_comp = next((c for c in components if c.get("name") == "TLSv1.3"), None)
+    tls12_comp = next((c for c in components if c.get("name") == "TLSv1.2"), None)
+    
+    pqc_supported = False
+    pqc_is_preferred = False
+    preferred_group_name = "None"
+    
+    # Check for PQC algorithms anywhere in components
+    for c in components:
+        if c.get("cryptoProperties", {}).get("assetType") == "algorithm":
+            # Check NIST level or name
+            props = c.get("cryptoProperties", {}).get("algorithmProperties", {})
+            if props.get("nistQuantumSecurityLevel", 0) >= 1 or \
+               "kyber" in c.get("name", "").lower() or \
+               "mlkem" in c.get("name", "").lower():
+                pqc_supported = True
+
+    if tls13_comp:
+        # Find default negotiated group ref
+        props = tls13_comp.get("properties", [])
+        def_group_prop = next((p for p in props if p.get("name") == "defaultNegotiatedGroup"), None)
+        
+        if def_group_prop:
+            ref = def_group_prop.get("ref")
+            # Resolve ref
+            group_c = next((c for c in components if c.get("bom-ref") == ref), None)
+            if group_c:
+                preferred_group_name = group_c.get("name", "Unknown")
+                # Check if preferred is PQC
+                if "kyber" in preferred_group_name.lower() or "mlkem" in preferred_group_name.lower():
+                    pqc_is_preferred = True
+
+    tls12_enabled = (tls12_comp is not None)
+
+    status_label = "Vulnerable to HNDL"
+    actionable_rec = "No Post-Quantum extensions detected. Upgrade cryptographic libraries to support ML-KEM."
+
+    if pqc_is_preferred and not tls12_enabled:
+        status_label = "Fully Quantum Safe"
+        actionable_rec = "Post-Quantum Cryptography is the #1 preference and legacy TLS fallback is disabled. Excellent posture."
+    elif pqc_is_preferred and tls12_enabled:
+        status_label = "Vulnerable to HNDL (Protocol Downgrade Risk)"
+        actionable_rec = "CRITICAL: PQC is active and preferred, but TLS 1.2 is still enabled. An active MITM attacker can strip TLS 1.3 to force classical TLS 1.2 negotiation. Disable TLS 1.2."
+    elif pqc_supported:
+        status_label = "Post Quantum Cryptography (PQC) Ready - Misconfigured Priority"
+        actionable_rec = f"PQC is supported, but the server prioritizes classical '{preferred_group_name}'. A passive adversary can record the classical key exchange. Update server config to prioritize ML-KEM."
+    elif not pqc_supported and tls12_enabled:
+        status_label = "Highly Vulnerable to HNDL"
+        actionable_rec = "CRITICAL: Server runs legacy TLS 1.2 exclusively or without PQC. Upgrade infrastructure immediately."
+    elif not pqc_supported and not tls12_enabled:
+        status_label = "Vulnerable to Harvest Now, Decrypt Later"
+        actionable_rec = f"Server uses TLS 1.3 with classical '{preferred_group_name}'. Traffic can be captured now and decrypted later by a quantum computer."
+
+    print(f"    [Status] {status_label}")
+    print(f"    [Recommendation] {actionable_rec}")
+    
+    return {
+        "status": status_label,
+        "recommendation": actionable_rec
+    }
 
 if __name__ == "__main__":
+    # Ensure scan_asset is imported or defined above this
+    target = "example.com"  # Replace with your target asset
     
-    target = "pq.cloudflareresearch.com"
+    print(f"[*] Commencing TLS compliance scan on {target}...")
     
-    # Run the full scan and get the raw inventory
     result = asyncio.run(scan_asset(target))
     asset_data = result.get(target, {})
-    print(json.dumps(asset_data, indent=2))
-    # Generate the final evaluated report from the inventory
-    # final_report = generate_cbom_and_evaluate(target, asset_data)
-    # print(json.dumps(final_report, indent=2))
+    # Generate and print the final CycloneDX 1.6 CBOM
+    final_cbom = generate_cbom(target, asset_data)
+    # Evaluate the CBOM
+    evaluate_cbom(final_cbom)
+    # Save directly to a file for hackathon submission
+    with open(f"cbom_{target}.json", "w") as f:
+        json.dump(final_cbom, f, indent=2)
+    # print(f"\n[+] CBOM successfully generated: cbom_{target}.json")
+
+    
