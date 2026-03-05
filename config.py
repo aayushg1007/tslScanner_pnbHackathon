@@ -1,4 +1,5 @@
 import os
+from enum import IntEnum
 
 HRR_RANDOM = bytes.fromhex(
     "CF21AD74E59A6111BE1D8C021E65B891"
@@ -61,4 +62,126 @@ PRECOMPUTED_KEY_SHARES = {
     0x11EC: os.urandom(1216),  # X25519 (32) + ML-KEM-768 (1184)
     0x11EB: os.urandom(1249),  # SecP256r1 (65) + ML-KEM-768 (1184)
     0x11ED: os.urandom(1665),  # SecP384r1 (97) + ML-KEM-1024 (1568)
+}
+
+class TLSRecordType(IntEnum):
+    CHANGE_CIPHER_SPEC = 0x14  # 20
+    ALERT              = 0x15  # 21
+    HANDSHAKE          = 0x16  # 22
+    APPLICATION_DATA   = 0x17  # 23
+
+class TLSHandshakeType(IntEnum):
+    HELLO_REQUEST       = 0x00
+    CLIENT_HELLO        = 0x01
+    SERVER_HELLO        = 0x02
+    CERTIFICATE         = 0x0b
+    SERVER_KEY_EXCHANGE = 0x0c
+    CERTIFICATE_REQUEST = 0x0d
+    SERVER_HELLO_DONE   = 0x0e
+    CERTIFICATE_VERIFY  = 0x0f
+    CLIENT_KEY_EXCHANGE = 0x10
+    FINISHED            = 0x14
+
+class TLSExtension(IntEnum):
+    SERVER_NAME          = 0x0000
+    SUPPORTED_GROUPS     = 0x000a
+    EC_POINT_FORMATS     = 0x000b
+    SIGNATURE_ALGORITHMS = 0x000d
+    ALPN                 = 0x0010
+    SUPPORTED_VERSIONS   = 0x002b
+    KEY_SHARE            = 0x0033
+    PRE_SHARED_KEY       = 0x0029
+    EARLY_DATA           = 0x002a
+    COOKIE               = 0x002c
+
+
+# 1. Authoritative Family Definitions (Source of truth for primitives and functions)
+# config.py
+
+# 1. Authoritative Family Definitions (Sourced from CycloneDX cryptography-defs.json)
+# Contains the exact family names and their mandatory cryptoFunctions.
+CYCLONEDX_FAMILIES = {
+    "ML-KEM": {"functions": ["keygen", "encapsulate", "decapsulate"]},
+    "ECDH": {"functions": ["keygen", "keyderive"]},
+    "FFDH": {"functions": ["keygen", "keyderive"]},          # Replaces generic 'DHE'
+    "AES": {"functions": ["keygen", "encrypt", "decrypt", "tag"]}, 
+    "ChaCha20": {"functions": ["keygen", "encrypt", "decrypt", "tag"]},
+    "3DES": {"functions": ["encrypt", "decrypt"]},
+    "SHA-2": {"functions": ["digest"]},
+    "SHA-1": {"functions": ["digest"]},
+    "Combiner": {"functions": ["keygen", "keyderive"]},      # For PQC Hybrids
+    "RSASSA-PKCS1": {"functions": ["keygen", "sign", "verify"]}, # Replaces generic 'RSA'
+    "ECDSA": {"functions": ["keygen", "sign", "verify"]},
+    "EdDSA": {"functions": ["keygen", "sign", "verify"]},
+    "DSA": {"functions": ["keygen", "sign", "verify"]},
+    "Unknown": {"functions": []}
+}
+
+# 2. Asset Mapping 
+# Maps specific algorithms to their official CycloneDX Family and Primitive variant
+CYCLONEDX_ASSET_MAP = {
+    # Post-Quantum & Classical Groups
+    "mlkem512": {"family": "ML-KEM", "primitive": "kem", "nist_level": 1},
+    "mlkem768": {"family": "ML-KEM", "primitive": "kem", "nist_level": 3},
+    "mlkem1024": {"family": "ML-KEM", "primitive": "kem", "nist_level": 5},
+    "X25519": {"family": "ECDH", "primitive": "key-agree", "nist_level": 0},
+    "X448": {"family": "ECDH", "primitive": "key-agree", "nist_level": 0},
+    "secp256r1": {"family": "ECDH", "primitive": "key-agree", "nist_level": 0},
+    "secp384r1": {"family": "ECDH", "primitive": "key-agree", "nist_level": 0},
+    "secp521r1": {"family": "ECDH", "primitive": "key-agree", "nist_level": 0},
+    
+    # Hybrid Combiners (Drafts)
+    "X25519Kyber768Draft00": {"family": "Combiner", "primitive": "combiner", "nist_level": 3},
+    "SecP256r1Kyber768Draft00": {"family": "Combiner", "primitive": "combiner", "nist_level": 3},
+    "X25519MLKEM768": {"family": "Combiner", "primitive": "combiner", "nist_level": 3},
+    "SecP256r1MLKEM768": {"family": "Combiner", "primitive": "combiner", "nist_level": 3},
+    "SecP384r1MLKEM1024": {"family": "Combiner", "primitive": "combiner", "nist_level": 5},
+
+    # Cipher Primitives
+    "AES-128-GCM": {"family": "AES", "primitive": "ae", "nist_level": 1},
+    "AES-256-GCM": {"family": "AES", "primitive": "ae", "nist_level": 1}, # Note: AES-256 is NIST Level 1 against Grover's algorithm
+    "AES-128-CCM": {"family": "AES", "primitive": "ae", "nist_level": 1},
+    "AES-128-CBC": {"family": "AES", "primitive": "block-cipher", "nist_level": 1},
+    "CHACHA20-POLY1305": {"family": "ChaCha20", "primitive": "ae", "nist_level": 1},
+    "3DES-EDE-CBC": {"family": "3DES", "primitive": "block-cipher", "nist_level": 0},
+    
+    # Hash Primitives
+    "SHA-256": {"family": "SHA-2", "primitive": "hash", "nist_level": 0},
+    "SHA-384": {"family": "SHA-2", "primitive": "hash", "nist_level": 0},
+    "SHA-1": {"family": "SHA-1", "primitive": "hash", "nist_level": 0},
+
+    # Authentication/Key Exchange Primitives (Used for TLS 1.2 suite deconstruction)
+    "RSA-PKCS1": {"family": "RSASSA-PKCS1", "primitive": "signature", "nist_level": 0},
+    "ECDSA": {"family": "ECDSA", "primitive": "signature", "nist_level": 0},
+    "ECDH": {"family": "ECDH", "primitive": "key-agree", "nist_level": 0},
+    "FFDH": {"family": "FFDH", "primitive": "key-agree", "nist_level": 0}, 
+
+    # Certificate Public Key Algorithms
+    "RSA": {"family": "RSASSA-PKCS1", "primitive": "signature", "nist_level": 0},
+    "Ed25519": {"family": "EdDSA", "primitive": "signature", "nist_level": 0},
+    "Ed448": {"family": "EdDSA", "primitive": "signature", "nist_level": 0},
+    "DSA": {"family": "DSA", "primitive": "signature", "nist_level": 0},
+
+    "Unknown": {"family": "Unknown", "primitive": "unknown", "nist_level": 0}
+}
+
+# 3. TLS Suite Deconstruction
+# Unchanged, but relies on the strictly compliant names above
+TLS_SUITE_DECONSTRUCTION = {
+    # TLS 1.3
+    0x1301: ["AES-128-GCM", "SHA-256"],
+    0x1302: ["AES-256-GCM", "SHA-384"],
+    0x1303: ["CHACHA20-POLY1305", "SHA-256"],
+    0x1304: ["AES-128-CCM", "SHA-256"],
+    0x1305: ["AES-128-CCM", "SHA-256"],
+    
+    # TLS 1.2
+    0xc02f: ["ECDH", "RSA-PKCS1", "AES-128-GCM", "SHA-256"],
+    0xc030: ["ECDH", "RSA-PKCS1", "AES-256-GCM", "SHA-384"],
+    0xc02b: ["ECDH", "ECDSA", "AES-128-GCM", "SHA-256"],
+    0xc02c: ["ECDH", "ECDSA", "AES-256-GCM", "SHA-384"],
+    0x009e: ["FFDH", "RSA-PKCS1", "AES-128-GCM", "SHA-256"], # Updated DHE -> FFDH
+    0x009c: ["RSA-PKCS1", "AES-128-GCM", "SHA-256"],
+    0x002f: ["RSA-PKCS1", "AES-128-CBC", "SHA-1"],
+    0x000a: ["RSA-PKCS1", "3DES-EDE-CBC", "SHA-1"],
 }
