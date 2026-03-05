@@ -1,4 +1,5 @@
 import os
+from enum import IntEnum
 
 HRR_RANDOM = bytes.fromhex(
     "CF21AD74E59A6111BE1D8C021E65B891"
@@ -62,3 +63,33 @@ PRECOMPUTED_KEY_SHARES = {
     0x11EB: os.urandom(1249),  # SecP256r1 (65) + ML-KEM-768 (1184)
     0x11ED: os.urandom(1665),  # SecP384r1 (97) + ML-KEM-1024 (1568)
 }
+
+class TLSRecordType(IntEnum):
+    CHANGE_CIPHER_SPEC = 0x14  # 20
+    ALERT              = 0x15  # 21
+    HANDSHAKE          = 0x16  # 22
+    APPLICATION_DATA   = 0x17  # 23
+
+class TLSHandshakeType(IntEnum):
+    HELLO_REQUEST       = 0x00
+    CLIENT_HELLO        = 0x01
+    SERVER_HELLO        = 0x02
+    CERTIFICATE         = 0x0b
+    SERVER_KEY_EXCHANGE = 0x0c
+    CERTIFICATE_REQUEST = 0x0d
+    SERVER_HELLO_DONE   = 0x0e
+    CERTIFICATE_VERIFY  = 0x0f
+    CLIENT_KEY_EXCHANGE = 0x10
+    FINISHED            = 0x14
+
+class TLSExtension(IntEnum):
+    SERVER_NAME          = 0x0000
+    SUPPORTED_GROUPS     = 0x000a
+    EC_POINT_FORMATS     = 0x000b
+    SIGNATURE_ALGORITHMS = 0x000d
+    ALPN                 = 0x0010
+    SUPPORTED_VERSIONS   = 0x002b
+    KEY_SHARE            = 0x0033
+    PRE_SHARED_KEY       = 0x0029
+    EARLY_DATA           = 0x002a
+    COOKIE               = 0x002c

@@ -1,8 +1,7 @@
 import os
 import struct
 from ext import *
-from config import GROUPS
-
+from config import *
 def build_client_hello(hostname, cipher_ids):
     random_bytes = os.urandom(32)
     legacy_version = b'\x03\x03'
@@ -27,8 +26,8 @@ def build_client_hello(hostname, cipher_ids):
     handshake = b'\x01' + struct.pack("!I", len(handshake_body))[1:] + handshake_body
     return b'\x16\x03\x01' + struct.pack("!H", len(handshake)) + handshake
 
-def extract_fallback_curve(data):
-    if not data: return None
+def parse_server_key_exchange(data):
+    if not data: return {}
     ptr = 0
     while ptr + 5 <= len(data):
         content_type = data[ptr]
@@ -36,18 +35,30 @@ def extract_fallback_curve(data):
         ptr += 5
         record_end = min(ptr + record_len, len(data))
 
-        if content_type == 0x16:
+        if content_type == TLSRecordType.HANDSHAKE:
             hs_ptr = ptr
             while hs_ptr + 4 <= record_end:
                 hs_type = data[hs_ptr]
                 hs_len = int.from_bytes(data[hs_ptr+1:hs_ptr+4], byteorder='big')
                 hs_ptr += 4
                 
-                if hs_type == 0x0c:
-                    if hs_ptr < record_end and data[hs_ptr] == 0x03:
-                        if hs_ptr + 3 <= record_end:
-                            curve_id = struct.unpack("!H", data[hs_ptr+1:hs_ptr+3])[0]
-                            return hex(curve_id)
+                if hs_type == TLSHandshakeType.SERVER_KEY_EXCHANGE:
+                    params_ptr = hs_ptr
+                    if params_ptr < record_end and data[params_ptr] == 0x03: # named_curve
+                        params_ptr += 1
+                        if params_ptr + 2 > record_end: break
+                        curve_id = struct.unpack("!H", data[params_ptr:params_ptr+2])[0]
+                        params_ptr += 2
+                        
+                        if params_ptr + 1 > record_end: break
+                        pubkey_len = data[params_ptr] # Read the length of the public key
+                        params_ptr += 1
+                        if params_ptr + pubkey_len > hs_ptr + hs_len: break # Boundary check
+                        params_ptr += pubkey_len # Skip over the ephemeral public key
+                        
+                        if params_ptr + 2 <= record_end:
+                            sig_algo = struct.unpack("!H", data[params_ptr:params_ptr+2])[0]
+                            return {"curve_id": hex(curve_id), "signature_algorithm": hex(sig_algo)}
                 hs_ptr += hs_len
         ptr = record_end
-    return None
+    return {}

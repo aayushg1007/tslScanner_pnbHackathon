@@ -1,12 +1,25 @@
 import struct
-from config import HRR_RANDOM
+from config import *
 import asyncio
 
 def parse_server_hello(data):
     if not data: return None
-    if len(data) < 5 or data[0] != 0x16: return None
+
+    # CRITICAL FIX: Handle TLS Alert messages. Previously, this would return None and break the scan.
+    if data[0] == TLSRecordType.ALERT:
+        if len(data) >= 7:
+            return {
+                "alert": True,
+                "level": "fatal" if data[5] == 2 else "warning",
+                "description_code": hex(data[6])
+            }
+        return {"alert": True} # Fallback for malformed alerts
+
+    if len(data) < 5 or data[0] != TLSRecordType.HANDSHAKE: 
+        return None
     record_len = struct.unpack("!H", data[3:5])[0]
-    if len(data) < 5 + record_len or len(data) < 9 or data[5] != 0x02: return None
+    if len(data) < 5 + record_len or len(data) < 9 or data[5] != TLSHandshakeType.SERVER_HELLO: 
+        return None
 
     ptr = 9
     if ptr + 34 > len(data): return None
@@ -48,9 +61,9 @@ def parse_server_hello(data):
         if ptr + 4 + ext_size > end: break
         ext_data = data[ptr+4:ptr+4+ext_size]
 
-        if ext_type == 0x002b and len(ext_data) >= 2:
+        if ext_type == TLSExtension.SUPPORTED_VERSIONS and len(ext_data) >= 2:
             supported_version = struct.unpack("!H", ext_data[0:2])[0]
-        if ext_type == 0x0033 and len(ext_data) >= 2:
+        if ext_type == TLSExtension.KEY_SHARE and len(ext_data) >= 2:
             selected_group = struct.unpack("!H", ext_data[0:2])[0]
         ptr += 4 + ext_size
 

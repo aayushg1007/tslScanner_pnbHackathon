@@ -2,7 +2,7 @@ import os
 import struct
 from ext import *
 
-def build_client_hello(hostname, group_ids, cipher_ids):
+def build_client_hello(hostname, supported_groups, keyshare_groups, cipher_ids):
     random_bytes = os.urandom(32)
     legacy_version = b'\x03\x03'
     dummy_session_id = os.urandom(32)
@@ -15,12 +15,12 @@ def build_client_hello(hostname, group_ids, cipher_ids):
 
     extensions = (
         build_supported_versions_extension() +
-        build_supported_groups_extension(group_ids) +
+        build_supported_groups_extension(supported_groups) +
         build_signature_algorithms_extension() +
         build_sni_extension(hostname)
     )
 
-    keyshare_ext = build_keyshare_multi_extension(group_ids)
+    keyshare_ext = build_keyshare_multi_extension(keyshare_groups)
     if keyshare_ext: extensions += keyshare_ext
 
     extensions = struct.pack("!H", len(extensions)) + extensions
