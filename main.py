@@ -56,7 +56,7 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
         "1.2.840.10045.4.3.3":   "ECDSA-SHA384",
         "1.2.840.10045.4.3.4":   "ECDSA-SHA512",
     }
-    
+
     sig_oid = cert.signature_algorithm_oid.dotted_string
     sig_alg_name = _SIG_OID_MAP.get(sig_oid, cert.signature_algorithm_oid._name)
     if isinstance(public_key, ec.EllipticCurvePublicKey) and "RSA" in sig_alg_name.upper():
@@ -79,8 +79,8 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
         "serial_number": hex(cert.serial_number),
         "subjectName": cert.subject.rfc4514_string(),
         "issuerName": cert.issuer.rfc4514_string(),
-        "not_valid_before": cert.not_valid_before_utc.isoformat()+"Z",
-        "not_valid_after": cert.not_valid_after_utc.isoformat()+"Z",
+        "not_valid_before": cert.not_valid_before_utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
+        "not_valid_after": cert.not_valid_after_utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
         "certificateFormat": "X.509",
         "certificateFileExtension": "der",
         "public_key_algorithm": pk_alg,
@@ -339,7 +339,7 @@ def get_functions_for_primitive(primitive):
     p = primitive.lower()
     if "signature" in p: return ["sign", "verify"]
     if "pke" in p: return ["encrypt", "decrypt", "keygen"]
-    if "kem" in p: return ["keygen", "keyderive"]
+    if "kem" in p: return ["keygen", "encapsulate", "decapsulate"]
     if "key-agree" in p: return ["keygen", "keyderive"]
     if "ae" in p: return ["keygen", "encrypt", "decrypt"]
     if "block-cipher" in p: return ["encrypt", "decrypt", "keygen"]
@@ -362,6 +362,7 @@ def generate_cbom(host, asset_inventory):
         "version": 1,
         "metadata": {
             "timestamp": timestamp,
+            "tools": [{"name": "tlsScanner", "version": "1.0"}],
             "component": {
                 "type": "application",
                 "name": "tls scanner results for " + host,
@@ -403,12 +404,14 @@ def generate_cbom(host, asset_inventory):
                     }
                 }
             }
-            if(crypto_data["family"]):
+            if crypto_data.get("family"):
                 alg_component["cryptoProperties"]["algorithmProperties"]["algorithmFamily"] = crypto_data["family"]
-            if crypto_data["mode"]:
+            if crypto_data.get("mode"):
                 alg_component["cryptoProperties"]["algorithmProperties"]["mode"] = crypto_data["mode"]
-            if crypto_data["oid"]:
+            if crypto_data.get("oid"):
                 alg_component["cryptoProperties"]["oid"] = crypto_data["oid"]
+            if crypto_data.get("ellipticCurve"):
+                alg_component["cryptoProperties"]["algorithmProperties"]["ellipticCurve"] = crypto_data["ellipticCurve"]
 
             cbom["components"].append(alg_component)
             added_algorithms.add(alg_ref)
@@ -433,6 +436,11 @@ def generate_cbom(host, asset_inventory):
         # 1. Map Keys & Certificates (CERT-IN Compliant)
         # ==========================================
         if cert_data:
+            cert_key_alg = cert_data.get("public_key_algorithm", "Unknown")
+            cert_sig_alg = cert_data.get("signature_algorithm", "Unknown")
+            sig_alg_ref = add_algorithm_component(cert_sig_alg)
+            pk_alg_ref = add_algorithm_component(cert_key_alg)
+
             # Standalone Public Key Component
             key_id = f"key-{uuid.uuid4().hex[:8]}"
             cbom["components"].append({
@@ -446,6 +454,7 @@ def generate_cbom(host, asset_inventory):
                         "id": key_id,
                         "state": "active",
                         "size": cert_data.get("public_key_size", 2048),
+                        "algorithmRef": pk_alg_ref,
                         "creationDate": cert_data.get("not_valid_before"),
                         "activationDate": cert_data.get("not_valid_before")
                     }
@@ -453,12 +462,6 @@ def generate_cbom(host, asset_inventory):
             })
 
             # The Certificate Component
-            cert_key_alg = cert_data.get("public_key_algorithm", "Unknown")
-            cert_sig_alg = cert_data.get("signature_algorithm", "Unknown")
-            
-            sig_alg_ref = add_algorithm_component(cert_sig_alg)
-            pk_alg_ref = add_algorithm_component(cert_key_alg)
-
             cbom["components"].append({
                 "type": "cryptographic-asset",
                 "name": cert_data.get("subjectName", host),
@@ -466,12 +469,14 @@ def generate_cbom(host, asset_inventory):
                 "cryptoProperties": {
                     "assetType": "certificate",
                     "certificateProperties": {
+                        "serialNumber": cert_data.get("serial_number"),
                         "subjectName": cert_data.get("subjectName", "Unknown"),
                         "issuerName": cert_data.get("issuerName", "Unknown"),
                         "notValidBefore": cert_data.get("not_valid_before"),
                         "notValidAfter": cert_data.get("not_valid_after"),
                         "certificateFormat": cert_data.get("certificateFormat", "X.509"),
-                        "certificateExtension": cert_data.get("certificateFileExtension", "crt"),
+                        "certificateExtension": cert_data.get("certificateExtension", "der"),
+                        "certificateFileExtension": cert_data.get("certificateFileExtension", "crt"),
                         "subjectPublicKeyRef": pub_key_ref,
                         "signatureAlgorithmRef": sig_alg_ref
                     }
@@ -555,8 +560,6 @@ def generate_cbom(host, asset_inventory):
             default_group_ref = add_algorithm_component(default_group_name)
 
             default_cipher_name = ordered_tls13_ciphers[0]
-            default_cipher_ref = add_algorithm_component(default_cipher_name)
-
 
             cbom["components"].append({
                 "type": "cryptographic-asset",
@@ -574,11 +577,11 @@ def generate_cbom(host, asset_inventory):
                 "properties": [
                     {
                         "name" : "defaultNegotiatedCipher",
-                        "ref": default_cipher_ref
+                        "value": default_cipher_name
                     },
                     {
                         "name" : "defaultNegotiatedGroup",
-                        "ref": default_group_ref
+                        "value": default_group_name
                     }
                 ]
             })
@@ -610,7 +613,13 @@ def generate_cbom(host, asset_inventory):
                         "cryptoRefArray": [cert_ref] if cert_data else []
                     }
                 }
-            })            
+
+            })
+
+            cbom["dependencies"][0]["dependsOn"].append(protocol_ref_12)
+            if tls12_dep_refs:
+                cbom["dependencies"].append({"ref": protocol_ref_12, "dependsOn": list(tls12_dep_refs)})
+            
     return cbom
 
 def evaluate_cbom(cbom):

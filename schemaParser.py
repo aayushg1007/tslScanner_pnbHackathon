@@ -18,10 +18,18 @@ class CycloneDXSchemaParser:
             "AES128CCM": "2.16.840.1.101.3.4.1.7", "AES128CBC": "2.16.840.1.101.3.4.1.2",
             "CHACHA20POLY1305": "1.2.840.113549.1.9.16.3.18", 
             "SHA1": "1.3.14.3.2.26",
-            "SHA256": "2.16.840.1.101.3.4.2.1", "SHA384": "2.16.840.1.101.3.4.2.2",
-            "MLKEM512": "2.16.840.1.101.3.4.4.1", "MLKEM768": "2.16.840.1.101.3.4.4.2", "MLKEM1024": "2.16.840.1.101.3.4.4.3",
-            "ECDSASHA256": "1.2.840.10045.4.3.2", "ECDSASHA384": "1.2.840.10045.4.3.3",
-            "RSAPSS": "1.2.840.113549.1.1.10"
+            "SHA256": "2.16.840.1.101.3.4.2.1", 
+            "SHA384": "2.16.840.1.101.3.4.2.2",
+            "MLKEM512": "2.16.840.1.101.3.4.4.1", 
+            "MLKEM768": "2.16.840.1.101.3.4.4.2", 
+            "MLKEM1024": "2.16.840.1.101.3.4.4.3",
+            "ECDSASHA256": "1.2.840.10045.4.3.2", 
+            "ECDSASHA384": "1.2.840.10045.4.3.3",
+            "RSAPSS": "1.2.840.113549.1.1.10",
+            "X25519":          "1.3.101.110",            # id-X25519 (RFC 8410)
+            "ECDSA":           "1.2.840.10045.4.3.2",    # ecdsa-with-SHA256 as canonical ECDSA ref
+            "RSAPKCS115":      "1.2.840.113549.1.1.1",   # rsaEncryption (RFC 3447)
+            "3DES":            "1.2.840.113549.3.7",
         }
         
         self._load_schema()
@@ -95,6 +103,26 @@ class CycloneDXSchemaParser:
         return res
     
     def analyze(self, alg_name, isCombiner=False):
+        if isCombiner:
+            props = {
+                "primitive": "combiner",
+                "nist_level": 0,
+                "classical_level": 0,
+                "oid": None,
+                "family": None,
+            }
+            return props
+    
+        props = {
+            "family": "Unknown", 
+            "primitive": "unknown",
+            "classical_level": None, 
+            "nist_level": 0, 
+            "mode": None, 
+            "oid": None,
+            "original_name": alg_name
+        }
+
         alg_upper = alg_name.upper()
         normalized_name = alg_upper.replace("WITH", "").replace("--", "-").replace("__", "_")
         _COMPOUND_SIG_FAMILIES = {
@@ -108,28 +136,24 @@ class CycloneDXSchemaParser:
             if normalized_name.endswith(suffix) and normalized_name != suffix),
             None
         )
-        clean_name = normalized_name.replace("-", "").replace("_", "")
-        #combiner primitive
-        if isCombiner:
-            props = {
-                "primitive": "combiner",
-                "nist_level": 0,
-                "classical_level": 0,
-                "oid": None,
-                "family": None,
-            }
-            return props
-    
-        
-        props = {
-            "family": "Unknown", 
-            "primitive": "unknown",
-            "classical_level": None, 
-            "nist_level": 0, 
-            "mode": None, 
-            "oid": None,
-            "original_name": alg_name
+        if not _compound_hit:
+            _COMPOUND_SIG_PREFIXES = {"ECDSA-": "ECDSA", "DSA-": "DSA"}
+            _compound_hit = next(
+                (fam for prefix, fam in _COMPOUND_SIG_PREFIXES.items()
+                 if normalized_name.startswith(prefix)),
+                None
+            )
+        _MODE_MAP = {
+            "GCM": "gcm", "CCM": "ccm", "CBC": "cbc", "ECB": "ecb",
+            "CTR": "ctr", "OFB": "ofb", "CFB": "cfb", "XTS": "xts",
+            "POLY1305": "stream",
         }
+
+        for _mk, _mv in _MODE_MAP.items():
+            if _mk in normalized_name:
+                props["mode"] = _mv
+                break
+        clean_name = normalized_name.replace("-", "").replace("_", "")        
 
         if _compound_hit:
             props["primitive"] = "signature"
@@ -192,6 +216,12 @@ class CycloneDXSchemaParser:
         elif "SECP521" in normalized_name or "X448" in normalized_name: 
             props["classical_level"] = 256
             props["nist_level"] = 0
+        elif "SHA1" in clean_name:
+            # SHA-1 preimage resistance ~160 bits; collision resistance ~80 bits
+            props["classical_level"] = 80
+        elif "3DES" in normalized_name or "TRIPLEDES" in normalized_name:
+            # 3DES-EDE effective security ~112 bits
+            props["classical_level"] = 112
         
         # --- 5. STRICT OID RESOLUTION ---
         clean_name = normalized_name.replace("-", "").replace("_", "")
