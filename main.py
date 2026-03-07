@@ -56,16 +56,23 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
     
     if isinstance(public_key, rsa.RSAPublicKey):
         pk_alg = f"RSA-PKCS1-1.5-{public_key.key_size}" 
+        pk_size = public_key.key_size
     elif isinstance(public_key, ec.EllipticCurvePublicKey):
         pk_alg = public_key.curve.name 
+        pk_size = public_key.key_size
     elif isinstance(public_key, ed25519.Ed25519PublicKey):
         pk_alg = "Ed25519"             # Matches pattern: Ed(25519|448)[-(ph|ctx)]
+        pk_size = 256
     elif isinstance(public_key, ed448.Ed448PublicKey):
         pk_alg = "Ed448"
+        pk_size = 448
     elif isinstance(public_key, dsa.DSAPublicKey):
         pk_alg = f"DSA-{public_key.key_size}" # Matches pattern: DSA[-{length}][-{hash}]
+        pk_size = public_key.key_size
     else:
         pk_alg = "Unknown"
+        pk_size = 0
+
     cert_details = {
         "serial_number": hex(cert.serial_number),
         "subjectName": cert.subject.rfc4514_string(),
@@ -76,12 +83,11 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
         "certificateExtension": "crt",
         "certificateFileExtension": "crt",
         "public_key_algorithm": pk_alg,
-        "public_key_size": public_key.key_size if hasattr(public_key, 'key_size') else "N/A",
+        "public_key_size": pk_size,
         "signature_algorithm": sig_alg_name,
         "signature_algorithm_oid": sig_oid
     }
     return cert_details
-
 
 async def enumerate_tls13_groups_async(host, port):
     print(f"[*] Enumerating TLS 1.3 Groups on {host}:{port}...")
@@ -177,7 +183,6 @@ async def enumerate_tls12_ciphers_async(host, port):
 
     await asyncio.gather(*[check_cipher(name, cid) for name, cid in TLS12_CIPHERS.items()])
     return results
-
 
 async def enumerate_tls13_ciphers_async(host, port, anchor_group_id):
     print(f"[*] Enumerating TLS 1.3 Ciphers on {host}:{port} (Iterative Subtraction)...")
