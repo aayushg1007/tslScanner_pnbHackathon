@@ -46,13 +46,27 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
 
     cert = x509.load_der_x509_certificate(der_cert, default_backend())
     public_key = cert.public_key()
-    # Determine public key algorithm/curve name and strictly map to schema patterns
+
+    _SIG_OID_MAP = {
+        "1.2.840.113549.1.1.11": "SHA256WITHRSAENCRYPTION",   # sha256WithRSAEncryption
+        "1.2.840.113549.1.1.12": "SHA384WITHRSAENCRYPTION",
+        "1.2.840.113549.1.1.13": "SHA512WITHRSAENCRYPTION",
+        "1.2.840.113549.1.1.5":  "SHA1WITHRSAENCRYPTION",
+        "1.2.840.10045.4.3.2":   "ECDSA-SHA256",   # ecdsa-with-SHA256
+        "1.2.840.10045.4.3.3":   "ECDSA-SHA384",
+        "1.2.840.10045.4.3.4":   "ECDSA-SHA512",
+    }
+    
+    sig_oid = cert.signature_algorithm_oid.dotted_string
+    sig_alg_name = _SIG_OID_MAP.get(sig_oid, cert.signature_algorithm_oid._name)
+    if isinstance(public_key, ec.EllipticCurvePublicKey) and "RSA" in sig_alg_name.upper():
+        sig_alg_name = "ECDSA-SHA256"
+
+    
     if isinstance(public_key, rsa.RSAPublicKey):
-        # The schema pattern is RSA-PKCS1-1.5[-{digestAlgorithm}][-{keyLength}]
-        # We append the exact key length dynamically to pass the pattern regex perfectly!
         pk_alg = f"RSA-PKCS1-1.5-{public_key.key_size}" 
     elif isinstance(public_key, ec.EllipticCurvePublicKey):
-        pk_alg = public_key.curve.name # Curves use direct name matching
+        pk_alg = public_key.curve.name 
     elif isinstance(public_key, ed25519.Ed25519PublicKey):
         pk_alg = "Ed25519"             # Matches pattern: Ed(25519|448)[-(ph|ctx)]
     elif isinstance(public_key, ed448.Ed448PublicKey):
@@ -71,7 +85,7 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
         "certificateFileExtension": "der",
         "public_key_algorithm": pk_alg,
         "public_key_size": public_key.key_size if hasattr(public_key, 'key_size') else "N/A",
-        "signature_algorithm": cert.signature_algorithm_oid._name.upper()
+        "signature_algorithm": sig_alg_name,
     }
     return cert_details
 # =========================
@@ -385,7 +399,7 @@ def generate_cbom(host, asset_inventory):
                         "certificationLevel": ["none"],
                         "cryptoFunctions": funcs,
                         "nistQuantumSecurityLevel": crypto_data["nist_level"],
-                        "classicalSecurityLevel": crypto_data["classical_level"]
+                        **({"classicalSecurityLevel": crypto_data["classical_level"]} if crypto_data["classical_level"] else {}),
                     }
                 }
             }
@@ -485,7 +499,28 @@ def generate_cbom(host, asset_inventory):
                     child_ref = add_algorithm_component(sub_group)
                     child_refs.append(child_ref)
                 
-                # Create the dependency: Hybrid Parent -> dependsOn -> [Classical, PQC]
+                if parent_alg_ref not in add_algorithm_component(sub_group):
+                    pqc_child_name = sub_groups[-1]
+                    pqc_data = parser.analyze(pqc_child_name)
+                    cbom["components"].append({
+                        "type": "cryptographic-asset",
+                        "name": group,
+                        "bom-ref": parent_alg_ref,
+                        "cryptoProperties": {
+                            "assetType": "algorithm",
+                            "algorithmProperties": {
+                                "primitive": "kem",
+                                "executionEnvironment": "software-plain-ram",
+                                "certificationLevel": ["none"],
+                                "cryptoFunctions": ["keygen", "encapsulate", "decapsulate"],
+                                "nistQuantumSecurityLevel": pqc_data.get("nist_level", 0),
+                                "classicalSecurityLevel": 128,
+                                "algorithmFamily": "ML-KEM"
+                            }
+                        }
+                    })
+                    added_algorithms.add(parent_alg_ref)
+
                 cbom["dependencies"].append({
                     "ref": parent_alg_ref, 
                     "dependsOn": child_refs
@@ -516,11 +551,12 @@ def generate_cbom(host, asset_inventory):
             cipher_suites_array_13 = process_cipher_suites(ordered_tls13_ciphers, TLS13_CIPHERS)
             
             # Calculate the default negotiated references for explicit properties
-            default_group_sub_algs = HYBRID_DECONSTRUCTION.get(ordered_tls13_groups[0], [ordered_tls13_groups[0]])
-            default_group_ref = f"crypto/algorithm/{default_group_sub_algs[-1].lower()}" # Point to the strongest part if hybrid
-            
-            default_cipher_sub_algs = TLS_SUITE_DECONSTRUCTION.get(TLS13_CIPHERS.get(ordered_tls13_ciphers[0], 0x0000), [ordered_tls13_ciphers[0]])
-            default_cipher_ref = f"crypto/algorithm/{default_cipher_sub_algs[0].lower()}"
+            default_group_name = ordered_tls13_groups[0]
+            default_group_ref = add_algorithm_component(default_group_name)
+
+            default_cipher_name = ordered_tls13_ciphers[0]
+            default_cipher_ref = add_algorithm_component(default_cipher_name)
+
 
             cbom["components"].append({
                 "type": "cryptographic-asset",
@@ -528,7 +564,6 @@ def generate_cbom(host, asset_inventory):
                 "bom-ref": protocol_ref_13,
                 "cryptoProperties": {
                     "assetType": "protocol",
-                    "oid": "1.2.840.10045.4.3.4", # CERT-IN compliance
                     "protocolProperties": {
                         "type": "tls",
                         "version": "1.3",
@@ -555,7 +590,12 @@ def generate_cbom(host, asset_inventory):
 
         # Map TLS 1.2 Protocol
         if ordered_tls12_ciphers:
+            tls12_dep_refs = set()
             cipher_suites_array_12 = process_cipher_suites(ordered_tls12_ciphers, TLS12_CIPHERS)
+            for c_name in ordered_tls12_ciphers:
+                c_id = TLS12_CIPHERS.get(c_name, 0x0000)
+                for sub_alg in TLS_SUITE_DECONSTRUCTION.get(c_id, [c_name]):
+                    tls12_dep_refs.add(add_algorithm_component(sub_alg))
 
             cbom["components"].append({
                 "type": "cryptographic-asset",
@@ -563,7 +603,6 @@ def generate_cbom(host, asset_inventory):
                 "bom-ref": protocol_ref_12,
                 "cryptoProperties": {
                     "assetType": "protocol",
-                    "oid": "1.2.840.113549.1.1.5", # CERT-IN compliance
                     "protocolProperties": {
                         "type": "tls",
                         "version": "1.2",
@@ -571,10 +610,7 @@ def generate_cbom(host, asset_inventory):
                         "cryptoRefArray": [cert_ref] if cert_data else []
                     }
                 }
-            })
-            
-            cbom["dependencies"][0]["dependsOn"].append(protocol_ref_12)
-            
+            })            
     return cbom
 
 def evaluate_cbom(cbom):

@@ -10,6 +10,10 @@ class CycloneDXSchemaParser:
         self.curves_registry = {}
         
         self.fallback_oids = {
+            "SHA256RSAENCRYPTION":   "1.2.840.113549.1.1.11",  # sha256WithRSAEncryption (RFC 4055)
+            "SHA384RSAENCRYPTION":   "1.2.840.113549.1.1.12",  # sha384WithRSAEncryption
+            "SHA512RSAENCRYPTION":   "1.2.840.113549.1.1.13",  # sha512WithRSAEncryption
+            "SHA1RSAENCRYPTION":     "1.2.840.113549.1.1.5",   # sha1WithRSAEncryption
             "AES128GCM": "2.16.840.1.101.3.4.1.6", "AES256GCM": "2.16.840.1.101.3.4.1.46",
             "AES128CCM": "2.16.840.1.101.3.4.1.7", "AES128CBC": "2.16.840.1.101.3.4.1.2",
             "CHACHA20POLY1305": "1.2.840.113549.1.9.16.3.18", 
@@ -93,6 +97,18 @@ class CycloneDXSchemaParser:
     def analyze(self, alg_name, isCombiner=False):
         alg_upper = alg_name.upper()
         normalized_name = alg_upper.replace("WITH", "").replace("--", "-").replace("__", "_")
+        _COMPOUND_SIG_FAMILIES = {
+            "RSAENCRYPTION": "RSASSA-PKCS1",
+            "RSAPSS":        "RSASSA-PSS",
+            "ECDSA":         "ECDSA",
+            "DSA":           "DSA",
+        }
+        _compound_hit = next(
+            (fam for suffix, fam in _COMPOUND_SIG_FAMILIES.items()
+            if normalized_name.endswith(suffix) and normalized_name != suffix),
+            None
+        )
+        clean_name = normalized_name.replace("-", "").replace("_", "")
         #combiner primitive
         if isCombiner:
             props = {
@@ -103,16 +119,22 @@ class CycloneDXSchemaParser:
                 "family": None,
             }
             return props
+    
         
         props = {
             "family": "Unknown", 
             "primitive": "unknown",
-            "classical_level": 0, 
+            "classical_level": None, 
             "nist_level": 0, 
             "mode": None, 
             "oid": None,
             "original_name": alg_name
         }
+
+        if _compound_hit:
+            props["primitive"] = "signature"
+            props["family"] = _compound_hit
+            props["cryptoFunctions"] = ["sign", "verify"]
         
         for alg in self.algorithms:
             if alg["regex"].match(normalized_name):
@@ -135,26 +157,27 @@ class CycloneDXSchemaParser:
         if match and not isCombiner:
             bit_len = int(match.group(1))
             # A. Assign Classical Security Level
-            if "MLKEM" in normalized_name or "KYBER" in normalized_name:
+            if "MLKEM" in clean_name or "KYBER" in clean_name:   # was: normalized_name
                 if bit_len == 512: props["classical_level"] = 128
                 elif bit_len == 768: props["classical_level"] = 192
                 elif bit_len == 1024: props["classical_level"] = 256
             else:
                 props["classical_level"] = bit_len
-                
-            # B. Assign NIST Quantum Security Level (Including Symmetric Baselines)
-            if "MLKEM" in normalized_name or "KYBER" in normalized_name:
+
+            # B. Assign NIST Quantum Security Level
+            if "MLKEM" in clean_name or "KYBER" in clean_name:   # was: normalized_name
                 if bit_len == 512: props["nist_level"] = 1
                 elif bit_len == 768: props["nist_level"] = 3
                 elif bit_len == 1024: props["nist_level"] = 5
-            elif "AES" in normalized_name:
+            elif "AES" in clean_name:                             # was: normalized_name
                 if bit_len == 128: props["nist_level"] = 1
                 elif bit_len == 192: props["nist_level"] = 3
                 elif bit_len == 256: props["nist_level"] = 5
-            elif "SHA" in normalized_name:
+            elif "SHA" in clean_name:                             # was: normalized_name
                 if bit_len == 256: props["nist_level"] = 2
                 elif bit_len == 384: props["nist_level"] = 4
                 elif bit_len == 512: props["nist_level"] = 5
+
 
         # --- Handle Implicit Strengths (ChaCha20 & Curves) ---
         if "CHACHA20" in normalized_name:
