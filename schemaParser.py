@@ -6,14 +6,13 @@ class CycloneDXSchemaParser:
     def __init__(self, schema_path='cryptography-defs.json'):
         self.schema_path = schema_path
         self.algorithms = []
-        self.curves = []
         self.curves_registry = {}
         
         self.fallback_oids = {
-            "SHA256RSAENCRYPTION":   "1.2.840.113549.1.1.11",  # sha256WithRSAEncryption (RFC 4055)
-            "SHA384RSAENCRYPTION":   "1.2.840.113549.1.1.12",  # sha384WithRSAEncryption
-            "SHA512RSAENCRYPTION":   "1.2.840.113549.1.1.13",  # sha512WithRSAEncryption
-            "SHA1RSAENCRYPTION":     "1.2.840.113549.1.1.5",   # sha1WithRSAEncryption
+            "SHA256RSAENCRYPTION":   "1.2.840.113549.1.1.11", 
+            "SHA384RSAENCRYPTION":   "1.2.840.113549.1.1.12", 
+            "SHA512RSAENCRYPTION":   "1.2.840.113549.1.1.13", 
+            "SHA1RSAENCRYPTION":     "1.2.840.113549.1.1.5",  
             "AES128GCM": "2.16.840.1.101.3.4.1.6", "AES256GCM": "2.16.840.1.101.3.4.1.46",
             "AES128CCM": "2.16.840.1.101.3.4.1.7", "AES128CBC": "2.16.840.1.101.3.4.1.2",
             "CHACHA20POLY1305": "1.2.840.113549.1.9.16.3.18", 
@@ -26,9 +25,9 @@ class CycloneDXSchemaParser:
             "ECDSASHA256": "1.2.840.10045.4.3.2", 
             "ECDSASHA384": "1.2.840.10045.4.3.3",
             "RSAPSS": "1.2.840.113549.1.1.10",
-            "X25519":          "1.3.101.110",            # id-X25519 (RFC 8410)
-            "ECDSA":           "1.2.840.10045.4.3.2",    # ecdsa-with-SHA256 as canonical ECDSA ref
-            "RSAPKCS115":      "1.2.840.113549.1.1.1",   # rsaEncryption (RFC 3447)
+            "X25519":          "1.3.101.110",            
+            "ECDSA":           "1.2.840.10045.4.3.2",    
+            "RSAPKCS115":      "1.2.840.113549.1.1.1",   
             "3DES":            "1.2.840.113549.3.7",
         }
         
@@ -45,197 +44,130 @@ class CycloneDXSchemaParser:
         target_curves = ["nist", "secg"]
         for ec_group in data.get("ellipticCurves", []):
             curve_category = ec_group.get("name")
-            if curve_category not in target_curves:
-                continue
+            if curve_category not in target_curves: continue
             for curve in ec_group.get("curves", []):
-                oid = curve.get("oid")
-                original_name = curve.get("name")
-                self.curves_registry[original_name.lower()] = {
-                    "oid": oid,
-                    "family": "ECDH",
-                    "primitive": "key-agree",
-                    "original_name": original_name,
-                    "path": f"{curve_category}/{original_name}"
-                }
-                for alias in curve.get("aliases", []):
-                    self.curves_registry[alias.get("name").lower()] = {
-                        "oid": oid,
-                        "family": "ECDH",
-                        "primitive": "key-agree",
-                        "original_name": original_name,
-                        "path": f"{curve_category}/{original_name}"
-                    }
+                self._register_curve(curve, curve_category)
 
-
-        # 2. Transpile CycloneDX patterns to Python Regex
         for alg in data.get("algorithms", []):
             family = alg.get("family")
             for variant in alg.get("variant", []):
-                pattern_str = variant.get("pattern")
-                primitive = variant.get("primitive")
-                if pattern_str:
+                if pattern_str := variant.get("pattern"):
                     regex_str = self._transpile_pattern(pattern_str)
                     self.algorithms.append({
                         "family": family,
-                        "primitive": primitive,
+                        "primitive": variant.get("primitive"),
                         "regex": re.compile(f"^{regex_str}$", re.IGNORECASE)
                     })
 
-    def _transpile_pattern(self, pattern):
-        """Converts CycloneDX custom syntax into valid Python Regex"""
-        # Escape literal characters used in crypto names
-        res = pattern.replace('+', r'\+')
-        
-        # Convert variables like {tagLength} to match any alphanumeric string
-        # We use an explicit character class to avoid Python re.sub escape sequence errors
-        res = re.sub(r'\{[^}]+\}', r'[a-zA-Z0-9_]+', res)
-        
-        # Convert CycloneDX optional blocks [...] to Regex optional non-capturing groups (?:...)?
-        # We use a while loop to evaluate innermost brackets first. This gracefully
-        # handles nested optional blocks like [-(XCBC_MAC[_96])]
-        while True:
-            # Matches a bracket pair that does NOT contain other brackets inside it
-            new_res = re.sub(r'\[([^\[\]]*)\]', r'(?:\1)?', res)
-            if new_res == res:
-                break
-            res = new_res
-            
-        return res
-    
-    def analyze(self, alg_name, isCombiner=False):
-        if isCombiner:
-            props = {
-                "primitive": "combiner",
-                "nist_level": 0,
-                "classical_level": 0,
-                "oid": None,
-                "family": None,
-            }
-            return props
-    
-        props = {
-            "family": "Unknown", 
-            "primitive": "unknown",
-            "classical_level": None, 
-            "nist_level": 0, 
-            "mode": None, 
-            "oid": None,
-            "original_name": alg_name
+    def _register_curve(self, curve, category):
+        oid = curve.get("oid")
+        original_name = curve.get("name")
+        curve_def = {
+            "oid": oid, 
+            "family": "ECDH", 
+            "primitive": "key-agree",
+            "original_name": original_name, 
+            "path": f"{category}/{original_name}"
         }
+        self.curves_registry[original_name.lower()] = curve_def
+        for alias in curve.get("aliases", []):
+            self.curves_registry[alias.get("name").lower()] = curve_def
 
-        alg_upper = alg_name.upper()
-        normalized_name = alg_upper.replace("WITH", "").replace("--", "-").replace("__", "_")
-        _COMPOUND_SIG_FAMILIES = {
-            "RSAENCRYPTION": "RSASSA-PKCS1",
-            "RSAPSS":        "RSASSA-PSS",
-            "ECDSA":         "ECDSA",
-            "DSA":           "DSA",
-        }
-        _compound_hit = next(
-            (fam for suffix, fam in _COMPOUND_SIG_FAMILIES.items()
-            if normalized_name.endswith(suffix) and normalized_name != suffix),
-            None
-        )
-        if not _compound_hit:
-            _COMPOUND_SIG_PREFIXES = {"ECDSA-": "ECDSA", "DSA-": "DSA"}
-            _compound_hit = next(
-                (fam for prefix, fam in _COMPOUND_SIG_PREFIXES.items()
-                 if normalized_name.startswith(prefix)),
-                None
-            )
-        _MODE_MAP = {
+    def _transpile_pattern(self, pattern):
+        res = pattern.replace('+', r'\+')
+        res = re.sub(r'\{[^}]+\}', r'[a-zA-Z0-9_]+', res)
+        while True:
+            new_res = re.sub(r'\[([^\[\]]*)\]', r'(?:\1)?', res)
+            if new_res == res: break
+            res = new_res
+        return res
+
+    def _extract_mode(self, normalized_name):
+        mode_map = {
             "GCM": "gcm", "CCM": "ccm", "CBC": "cbc", "ECB": "ecb",
             "CTR": "ctr", "OFB": "ofb", "CFB": "cfb", "XTS": "xts",
             "POLY1305": "stream",
         }
+        return next((v for k, v in mode_map.items() if k in normalized_name), None)
 
-        for _mk, _mv in _MODE_MAP.items():
-            if _mk in normalized_name:
-                props["mode"] = _mv
-                break
-        clean_name = normalized_name.replace("-", "").replace("_", "")        
+    def _detect_compound_signature(self, normalized_name):
+        compound_sig_families = {"RSAENCRYPTION": "RSASSA-PKCS1", "RSAPSS": "RSASSA-PSS", "ECDSA": "ECDSA", "DSA": "DSA"}
+        hit = next((fam for suffix, fam in compound_sig_families.items() 
+                    if normalized_name.endswith(suffix) and normalized_name != suffix), None)
+        if not hit:
+            prefixes = {"ECDSA-": "ECDSA", "DSA-": "DSA"}
+            hit = next((fam for prefix, fam in prefixes.items() if normalized_name.startswith(prefix)), None)
+        return hit
 
-        if _compound_hit:
-            props["primitive"] = "signature"
-            props["family"] = _compound_hit
-            props["cryptoFunctions"] = ["sign", "verify"]
+    def _assign_security_levels(self, clean_name, bit_len, is_combiner):
+        classical_level = bit_len
+        nist_level = 0
         
-        for alg in self.algorithms:
-            if alg["regex"].match(normalized_name):
-                props["family"] = alg["family"]
-                props["primitive"] = alg["primitive"]
-                break
-                
-        curve_data = self.curves_registry.get(alg_name.lower())
-        if props["family"] == "Unknown" and curve_data:
-            props["family"] = curve_data["family"]
-            props["primitive"] = curve_data["primitive"]
-            props["ellipticCurve"] = curve_data["path"]
-        
-        if curve_data:
-            props["original_name"] = curve_data.get("original_name", alg_name)
-      
-        
-        # --- 4. PARAMETER EXTRACTION ---
-        match = re.search(r'(128|192|224|256|384|512|768|1024)', normalized_name)
-        if match and not isCombiner:
-            bit_len = int(match.group(1))
-            # A. Assign Classical Security Level
-            if "MLKEM" in clean_name or "KYBER" in clean_name:   # was: normalized_name
-                if bit_len == 512: props["classical_level"] = 128
-                elif bit_len == 768: props["classical_level"] = 192
-                elif bit_len == 1024: props["classical_level"] = 256
-            else:
-                props["classical_level"] = bit_len
-
-            # B. Assign NIST Quantum Security Level
-            if "MLKEM" in clean_name or "KYBER" in clean_name:   # was: normalized_name
-                if bit_len == 512: props["nist_level"] = 1
-                elif bit_len == 768: props["nist_level"] = 3
-                elif bit_len == 1024: props["nist_level"] = 5
-            elif "AES" in clean_name:                             # was: normalized_name
-                if bit_len == 128: props["nist_level"] = 1
-                elif bit_len == 192: props["nist_level"] = 3
-                elif bit_len == 256: props["nist_level"] = 5
-            elif "SHA" in clean_name:                             # was: normalized_name
-                if bit_len == 256: props["nist_level"] = 2
-                elif bit_len == 384: props["nist_level"] = 4
-                elif bit_len == 512: props["nist_level"] = 5
-
-
-        # --- Handle Implicit Strengths (ChaCha20 & Curves) ---
-        if "CHACHA20" in normalized_name:
-            props["classical_level"] = 256
-            props["nist_level"] = 5 # ChaCha20 uses a 256-bit key, equivalent to AES-256
-        elif "X25519" in normalized_name or "SECP256" in normalized_name: 
-            props["classical_level"] = 128
-            props["nist_level"] = 0 # Asymmetric classical curves are broken by Shor's algorithm (Level 0)
-        elif "SECP384" in normalized_name: 
-            props["classical_level"] = 192
-            props["nist_level"] = 0
-        elif "SECP521" in normalized_name or "X448" in normalized_name: 
-            props["classical_level"] = 256
-            props["nist_level"] = 0
-        elif "SHA1" in clean_name:
-            # SHA-1 preimage resistance ~160 bits; collision resistance ~80 bits
-            props["classical_level"] = 80
-        elif "3DES" in normalized_name or "TRIPLEDES" in normalized_name:
-            # 3DES-EDE effective security ~112 bits
-            props["classical_level"] = 112
-        
-        # --- 5. STRICT OID RESOLUTION ---
-        clean_name = normalized_name.replace("-", "").replace("_", "")
-        
-        # Prioritize exact curve match, then exact fallback match, then substring fallback
-        oid = self.curves_registry.get(alg_name, {}).get("oid") if alg_name in self.curves_registry else None
-        if not oid:
-            oid = self.fallback_oids.get(clean_name)
-        if not oid:
-            oid = next((v for k, v in self.fallback_oids.items() if k in clean_name), None)
+        if "MLKEM" in clean_name or "KYBER" in clean_name:
+            classical_level = {512: 128, 768: 192, 1024: 256}.get(bit_len, bit_len)
+            nist_level = {512: 1, 768: 3, 1024: 5}.get(bit_len, 0)
+        elif "AES" in clean_name:
+            nist_level = {128: 1, 192: 3, 256: 5}.get(bit_len, 0)
+        elif "SHA" in clean_name:
+            nist_level = {256: 2, 384: 4, 512: 5}.get(bit_len, 0)
             
-        props["oid"] = oid
+        return classical_level, nist_level
+
+    def _handle_implicit_strengths(self, normalized_name, clean_name):
+        if "CHACHA20" in normalized_name: return 256, 5
+        if "X25519" in normalized_name or "SECP256" in normalized_name: return 128, 0
+        if "SECP384" in normalized_name: return 192, 0
+        if "SECP521" in normalized_name or "X448" in normalized_name: return 256, 0
+        if "SHA1" in clean_name: return 80, 0
+        if "3DES" in normalized_name or "TRIPLEDES" in normalized_name: return 112, 0
+        return None, 0
+
+    def analyze(self, alg_name, isCombiner=False):
+        if isCombiner:
+            return {"primitive": "combiner", "nist_level": 0, "classical_level": 0, "oid": None, "family": None}
+
+        normalized_name = alg_name.upper().replace("WITH", "").replace("--", "-").replace("__", "_")
+        clean_name = normalized_name.replace("-", "").replace("_", "")
+
+        props = {
+            "family": "Unknown", 
+            "primitive": "unknown", 
+            "classical_level": None, 
+            "nist_level": 0, 
+            "mode": self._extract_mode(normalized_name), 
+            "oid": None, 
+            "original_name": alg_name
+        }
+
+        # 1. Family & Primitive Assignment
+        if compound_fam := self._detect_compound_signature(normalized_name):
+            props.update({"primitive": "signature", "family": compound_fam, "cryptoFunctions": ["sign", "verify"]})
+        else:
+            for alg in self.algorithms:
+                if alg["regex"].match(normalized_name):
+                    props.update({"family": alg["family"], "primitive": alg["primitive"]})
+                    break
+
+        # 2. Curve Registry Fallback
+        if curve_data := self.curves_registry.get(alg_name.lower()):
+            if props["family"] == "Unknown":
+                props.update({"family": curve_data["family"], "primitive": curve_data["primitive"], "ellipticCurve": curve_data["path"]})
+            props["original_name"] = curve_data.get("original_name", alg_name)
+
+        # 3. Security Levels Extraction
+        if match := re.search(r'(128|192|224|256|384|512|768|1024)', normalized_name):
+            props["classical_level"], props["nist_level"] = self._assign_security_levels(clean_name, int(match.group(1)), isCombiner)
+        else:
+            implicit_classical, implicit_nist = self._handle_implicit_strengths(normalized_name, clean_name)
+            if implicit_classical:
+                props["classical_level"] = implicit_classical
+                props["nist_level"] = implicit_nist
+
+        # 4. Strict OID Resolution
+        props["oid"] = curve_data.get("oid") if curve_data else self.fallback_oids.get(clean_name)
+        if not props["oid"]:
+            props["oid"] = next((v for k, v in self.fallback_oids.items() if k in clean_name), None)
 
         return props
 
-# Instantiate a global parser object to be used by main.py
 parser = CycloneDXSchemaParser()
