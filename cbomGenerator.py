@@ -68,8 +68,10 @@ class CBOMGenerator:
                     }
                 }
             }
-            if crypto_data.get("classical_level"):
+            if crypto_data.get("classical_level") is not None:
                 alg_component["cryptoProperties"]["algorithmProperties"]["classicalSecurityLevel"] = crypto_data["classical_level"]
+                if crypto_data["classical_level"] == 0:
+                    alg_component["properties"] = [{"name": "Note", "value": "Requires parameterization"}]
             if crypto_data.get("family"):
                 alg_component["cryptoProperties"]["algorithmProperties"]["algorithmFamily"] = crypto_data["family"]
             if crypto_data.get("mode"):
@@ -94,10 +96,13 @@ class CBOMGenerator:
         self.cbom["components"].extend([{
             "type": "cryptographic-asset", "name": f"{self.host} Public Key", "bom-ref": pub_key_ref,
             "cryptoProperties": {
-                "assetType": "related-crypto-material",
+                "assetType": "key",
                 "relatedCryptoMaterialProperties": {
-                    "type": "public-key", "id": f"key-{uuid.uuid4().hex[:8]}", "state": "active",
-                    "size": cert_data.get("public_key_size", 2048), "algorithmRef": pk_alg_ref,
+                    "type": "public-key", 
+                    "id": f"key-{uuid.uuid4().hex[:8]}", 
+                    "state": "active",
+                    "size": cert_data.get("public_key_size", 2048), 
+                    "algorithmRef": pk_alg_ref,
                     "creationDate": cert_data.get("not_valid_before"), "activationDate": cert_data.get("not_valid_before")
                 }
             }
@@ -106,11 +111,15 @@ class CBOMGenerator:
             "cryptoProperties": {
                 "assetType": "certificate",
                 "certificateProperties": {
-                    "serialNumber": cert_data.get("serial_number"), "subjectName": cert_data.get("subjectName", "Unknown"),
+                    "serialNumber": cert_data.get("serial_number"), 
+                    "subjectName": cert_data.get("subjectName", "Unknown"),
                     "issuerName": cert_data.get("issuerName", "Unknown"), "notValidBefore": cert_data.get("not_valid_before"),
                     "notValidAfter": cert_data.get("not_valid_after"), "certificateFormat": cert_data.get("certificateFormat", "X.509"),
-                    "certificateExtension": cert_data.get("certificateExtension", "der"), "certificateFileExtension": cert_data.get("certificateFileExtension", "crt"),
-                    "subjectPublicKeyRef": pub_key_ref, "signatureAlgorithmRef": sig_alg_ref
+                    "certificateExtension": cert_data.get("certificateExtension", "crt"), 
+                    "certificateFileExtension": cert_data.get("certificateFileExtension", "crt"),
+                    "subjectPublicKeyRef": pub_key_ref, 
+                    "signatureAlgorithmRef": sig_alg_ref,
+                    "signatureAlgorithmOid": cert_data.get("signature_algorithm_oid")
                 }
             }
         }])
@@ -160,8 +169,10 @@ class CBOMGenerator:
                         }
                     },
                     "properties": [
-                        {"name": "defaultNegotiatedCipher", "value": ordered_tls13_ciphers[0]},
-                        {"name": "defaultNegotiatedGroup", "value": ordered_tls13_groups[0]}
+                        {"name": "defaultNegotiatedCipher", 
+                         "value": ordered_tls13_ciphers[0]},
+                        {"name": "defaultNegotiatedGroup", 
+                         "value": self.add_algorithm_component(ordered_tls13_groups[0])}
                     ]
                 })
                 self.cbom["dependencies"][0]["dependsOn"].append(protocol_ref_13)

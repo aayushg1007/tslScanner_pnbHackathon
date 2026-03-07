@@ -51,12 +51,8 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
         "1.2.840.10045.4.3.3":   "ECDSA-SHA384",
         "1.2.840.10045.4.3.4":   "ECDSA-SHA512",
     }
-
+    sig_alg_name = _SIG_OID_MAP.get(cert.signature_algorithm_oid.dotted_string, "Unknown")
     sig_oid = cert.signature_algorithm_oid.dotted_string
-    sig_alg_name = _SIG_OID_MAP.get(sig_oid, cert.signature_algorithm_oid._name)
-    if isinstance(public_key, ec.EllipticCurvePublicKey) and "RSA" in sig_alg_name.upper():
-        sig_alg_name = "ECDSA-SHA256"
-
     
     if isinstance(public_key, rsa.RSAPublicKey):
         pk_alg = f"RSA-PKCS1-1.5-{public_key.key_size}" 
@@ -77,12 +73,15 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
         "not_valid_before": cert.not_valid_before_utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
         "not_valid_after": cert.not_valid_after_utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
         "certificateFormat": "X.509",
-        "certificateFileExtension": "der",
+        "certificateExtension": "crt",
+        "certificateFileExtension": "crt",
         "public_key_algorithm": pk_alg,
         "public_key_size": public_key.key_size if hasattr(public_key, 'key_size') else "N/A",
         "signature_algorithm": sig_alg_name,
+        "signature_algorithm_oid": sig_oid
     }
     return cert_details
+
 
 async def enumerate_tls13_groups_async(host, port):
     print(f"[*] Enumerating TLS 1.3 Groups on {host}:{port}...")
@@ -287,9 +286,7 @@ def evaluate_cbom(cbom):
         if c.get("cryptoProperties", {}).get("assetType") == "algorithm":
             # Check NIST level or name
             props = c.get("cryptoProperties", {}).get("algorithmProperties", {})
-            if props.get("nistQuantumSecurityLevel", 0) >= 1 or \
-               "kyber" in c.get("name", "").lower() or \
-               "mlkem" in c.get("name", "").lower():
+            if props.get("nistQuantumSecurityLevel", 0) > 0:
                 pqc_supported = True
 
     if tls13_comp:
@@ -298,13 +295,13 @@ def evaluate_cbom(cbom):
         def_group_prop = next((p for p in props if p.get("name") == "defaultNegotiatedGroup"), None)
         
         if def_group_prop:
-            ref = def_group_prop.get("ref")
+            ref = def_group_prop.get("value")
             # Resolve ref
             group_c = next((c for c in components if c.get("bom-ref") == ref), None)
             if group_c:
                 preferred_group_name = group_c.get("name", "Unknown")
                 # Check if preferred is PQC
-                if "kyber" in preferred_group_name.lower() or "mlkem" in preferred_group_name.lower():
+                if "kyber" in preferred_group_name.lower() or "ml-kem" in preferred_group_name.lower():
                     pqc_is_preferred = True
 
     tls12_enabled = (tls12_comp is not None)
@@ -347,7 +344,7 @@ if __name__ == "__main__":
     final_cbom = generator.generate()
 
     evaluate_cbom(final_cbom)
-    
+
     with open(f"cbom_{target}.json", "w") as f:
         json.dump(final_cbom, f, indent=2)
 

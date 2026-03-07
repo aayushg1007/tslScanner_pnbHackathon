@@ -29,6 +29,7 @@ class CycloneDXSchemaParser:
             "ECDSA":           "1.2.840.10045.4.3.2",    
             "RSAPKCS115":      "1.2.840.113549.1.1.1",   
             "3DES":            "1.2.840.113549.3.7",
+            "ECDHE":           "1.3.132.1.12",
         }
         
         self._load_schema()
@@ -92,45 +93,70 @@ class CycloneDXSchemaParser:
 
     def _detect_compound_signature(self, normalized_name):
         compound_sig_families = {"RSAENCRYPTION": "RSASSA-PKCS1", "RSAPSS": "RSASSA-PSS", "ECDSA": "ECDSA", "DSA": "DSA"}
-        hit = next((fam for suffix, fam in compound_sig_families.items() 
-                    if normalized_name.endswith(suffix) and normalized_name != suffix), None)
+        hit = None
+        for suffix, fam in compound_sig_families.items():
+            if normalized_name.endswith(suffix) and normalized_name != suffix:
+                if suffix == "DSA" and normalized_name.endswith("ECDSA"):
+                    continue
+                hit = fam
+                break
+                
         if not hit:
             prefixes = {"ECDSA-": "ECDSA", "DSA-": "DSA"}
             hit = next((fam for prefix, fam in prefixes.items() if normalized_name.startswith(prefix)), None)
         return hit
 
     def _assign_security_levels(self, clean_name, bit_len, is_combiner):
-        classical_level = bit_len
         nist_level = 0
-        
-        if "MLKEM" in clean_name or "KYBER" in clean_name:
+        classical_level = bit_len
+
+        if "RSA" in clean_name:
+            if bit_len >= 15360: classical_level = 256
+            elif bit_len >= 7680: classical_level = 192
+            elif bit_len >= 3072: classical_level = 128
+            elif bit_len >= 2048: classical_level = 112
+            else: classical_level = 80            
+        elif "MLKEM" in clean_name or "KYBER" in clean_name:
             classical_level = {512: 128, 768: 192, 1024: 256}.get(bit_len, bit_len)
             nist_level = {512: 1, 768: 3, 1024: 5}.get(bit_len, 0)
         elif "AES" in clean_name:
             nist_level = {128: 1, 192: 3, 256: 5}.get(bit_len, 0)
         elif "SHA" in clean_name:
             nist_level = {256: 2, 384: 4, 512: 5}.get(bit_len, 0)
-            
+        elif "EC" in clean_name or "X25519" in clean_name or "X448" in clean_name or "ED25519" in clean_name or "ED448" in clean_name:
+            if bit_len >= 512: classical_level = 256
+            elif bit_len >= 384: classical_level = 192
+            elif bit_len >= 256: classical_level = 128
+            elif bit_len >= 224: classical_level = 112
+            elif bit_len >= 160: classical_level = 80
+            else: classical_level = 0
+        
         return classical_level, nist_level
-
+    
     def _handle_implicit_strengths(self, normalized_name, clean_name):
         if "CHACHA20" in normalized_name: return 256, 5
-        if "X25519" in normalized_name or "SECP256" in normalized_name: return 128, 0
+        if "X25519" in normalized_name or "SECP256" in normalized_name or "ED25519" in normalized_name: return 128, 0
         if "SECP384" in normalized_name: return 192, 0
-        if "SECP521" in normalized_name or "X448" in normalized_name: return 256, 0
+        if "SECP521" in normalized_name or "X448" in normalized_name or "ED448" in normalized_name: return 256, 0
         if "SHA1" in clean_name: return 80, 0
         if "3DES" in normalized_name or "TRIPLEDES" in normalized_name: return 112, 0
         return None, 0
 
     def analyze(self, alg_name, isCombiner=False):
         if isCombiner:
-            return {"primitive": "combiner", "nist_level": 0, "classical_level": 0, "oid": None, "family": None}
+            return {
+                "primitive": "combiner", 
+                "nist_level": 0, 
+                "classical_level": 0, 
+                "oid": None, 
+                "family": None
+            }
 
         normalized_name = alg_name.upper().replace("WITH", "").replace("--", "-").replace("__", "_")
         clean_name = normalized_name.replace("-", "").replace("_", "")
 
         props = {
-            "family": "Unknown", 
+            "family": None, 
             "primitive": "unknown", 
             "classical_level": None, 
             "nist_level": 0, 
@@ -150,7 +176,7 @@ class CycloneDXSchemaParser:
 
         # 2. Curve Registry Fallback
         if curve_data := self.curves_registry.get(alg_name.lower()):
-            if props["family"] == "Unknown":
+            if props["family"] is None:
                 props.update({"family": curve_data["family"], "primitive": curve_data["primitive"], "ellipticCurve": curve_data["path"]})
             props["original_name"] = curve_data.get("original_name", alg_name)
 
@@ -159,9 +185,11 @@ class CycloneDXSchemaParser:
             props["classical_level"], props["nist_level"] = self._assign_security_levels(clean_name, int(match.group(1)), isCombiner)
         else:
             implicit_classical, implicit_nist = self._handle_implicit_strengths(normalized_name, clean_name)
-            if implicit_classical:
+            if implicit_classical is not None:
                 props["classical_level"] = implicit_classical
                 props["nist_level"] = implicit_nist
+            else:
+                props["classical_level"] = 0
 
         # 4. Strict OID Resolution
         props["oid"] = curve_data.get("oid") if curve_data else self.fallback_oids.get(clean_name)
