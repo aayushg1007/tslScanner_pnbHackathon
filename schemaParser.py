@@ -182,7 +182,12 @@ class CycloneDXSchemaParser:
 
         # 3. Security Levels Extraction
         if match := re.search(r'(128|192|224|256|384|512|768|1024)', normalized_name):
-            props["classical_level"], props["nist_level"] = self._assign_security_levels(clean_name, int(match.group(1)), isCombiner)
+            bit_len = int(match.group(1))
+            if props["primitive"] == "signature" and "SHA" in clean_name:
+                props["classical_level"] = {256: 128, 384: 192, 512: 256}.get(bit_len, 0)
+                props["nist_level"] = {256: 2, 384: 4, 512: 5}.get(bit_len, 0)
+            else:
+                props["classical_level"], props["nist_level"] = self._assign_security_levels(clean_name, bit_len, isCombiner)
         else:
             implicit_classical, implicit_nist = self._handle_implicit_strengths(normalized_name, clean_name)
             if implicit_classical is not None:
