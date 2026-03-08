@@ -45,13 +45,13 @@ async def extract_tls_certificate_async(host, port, timeout=3.0, retries=2):
     public_key = cert.public_key()
 
     _SIG_OID_MAP = {
-        "1.2.840.113549.1.1.11": "SHA256WITHRSAENCRYPTION",   # sha256WithRSAEncryption
-        "1.2.840.113549.1.1.12": "SHA384WITHRSAENCRYPTION",
-        "1.2.840.113549.1.1.13": "SHA512WITHRSAENCRYPTION",
-        "1.2.840.113549.1.1.5":  "SHA1WITHRSAENCRYPTION",
-        "1.2.840.10045.4.3.2":   "ECDSA-SHA256",   # ecdsa-with-SHA256
-        "1.2.840.10045.4.3.3":   "ECDSA-SHA384",
-        "1.2.840.10045.4.3.4":   "ECDSA-SHA512",
+            "1.2.840.113549.1.1.11": "RSA-PKCS1-1.5-SHA256", 
+            "1.2.840.113549.1.1.12": "RSA-PKCS1-1.5-SHA384",
+            "1.2.840.113549.1.1.13": "RSA-PKCS1-1.5-SHA512",
+            "1.2.840.113549.1.1.5":  "RSA-PKCS1-1.5-SHA1",
+            "1.2.840.10045.4.3.2":   "ECDSA-SHA256",   
+            "1.2.840.10045.4.3.3":   "ECDSA-SHA384",
+            "1.2.840.10045.4.3.4":   "ECDSA-SHA512",
     }
     sig_alg_name = _SIG_OID_MAP.get(cert.signature_algorithm_oid.dotted_string, "Unknown")
     sig_oid = cert.signature_algorithm_oid.dotted_string
@@ -276,7 +276,7 @@ async def scan_asset(host):
     return { host: asset_inventory }
 
 if __name__ == "__main__":
-    target = "google.com"
+    target = "iretail.pnb.bank.in"
     print(f"[*] Commencing TLS compliance scan on {target}...")
     
     result = asyncio.run(scan_asset(target))

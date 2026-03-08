@@ -9,25 +9,26 @@ class CycloneDXSchemaParser:
         self.curves_registry = {}
         
         self.fallback_oids = {
-            "SHA256RSAENCRYPTION":   "1.2.840.113549.1.1.11", 
-            "SHA384RSAENCRYPTION":   "1.2.840.113549.1.1.12", 
-            "SHA512RSAENCRYPTION":   "1.2.840.113549.1.1.13", 
-            "SHA1RSAENCRYPTION":     "1.2.840.113549.1.1.5",  
-            "AES128GCM": "2.16.840.1.101.3.4.1.6", "AES256GCM": "2.16.840.1.101.3.4.1.46",
-            "AES128CCM": "2.16.840.1.101.3.4.1.7", "AES128CBC": "2.16.840.1.101.3.4.1.2",
-            "CHACHA20POLY1305": "1.2.840.113549.1.9.16.3.18", 
-            "SHA1": "1.3.14.3.2.26",
-            "SHA256": "2.16.840.1.101.3.4.2.1", 
-            "SHA384": "2.16.840.1.101.3.4.2.2",
-            "MLKEM512": "2.16.840.1.101.3.4.4.1", 
-            "MLKEM768": "2.16.840.1.101.3.4.4.2", 
-            "MLKEM1024": "2.16.840.1.101.3.4.4.3",
-            "ECDSASHA256": "1.2.840.10045.4.3.2", 
-            "ECDSASHA384": "1.2.840.10045.4.3.3",
-            "RSAPSS": "1.2.840.113549.1.1.10",
+            "RSA-PKCS1-1.5-SHA256": "1.2.840.113549.1.1.11", 
+            "RSA-PKCS1-1.5-SHA384": "1.2.840.113549.1.1.12", 
+            "RSA-PKCS1-1.5-SHA512": "1.2.840.113549.1.1.13", 
+            "RSA-PKCS1-1.5-SHA1":   "1.2.840.113549.1.1.5",  
+            "AES-128-GCM": "2.16.840.1.101.3.4.1.6", 
+            "AES-256-GCM": "2.16.840.1.101.3.4.1.46",
+            "AES-128-CCM": "2.16.840.1.101.3.4.1.7", 
+            "AES-128-CBC": "2.16.840.1.101.3.4.1.2",
+            "ChaCha20-Poly1305": "1.2.840.113549.1.9.16.3.18", 
+            "SHA-1": "1.3.14.3.2.26",
+            "SHA-256": "2.16.840.1.101.3.4.2.1", 
+            "SHA-384": "2.16.840.1.101.3.4.2.2",
+            "ML-KEM-512": "2.16.840.1.101.3.4.4.1", 
+            "ML-KEM-768": "2.16.840.1.101.3.4.4.2", 
+            "ML-KEM-1024": "2.16.840.1.101.3.4.4.3",
+            "ECDSA-SHA256": "1.2.840.10045.4.3.2", 
+            "ECDSA-SHA384": "1.2.840.10045.4.3.3",
+            "RSA-PSS": "1.2.840.113549.1.1.10",
             "X25519":          "1.3.101.110",            
             "ECDSA":           "1.2.840.10045.4.3.2",    
-            "RSAPKCS115":      "1.2.840.113549.1.1.1",   
             "3DES":            "1.2.840.113549.3.7",
             "ECDHE":           "1.3.132.1.12",
         }
@@ -76,54 +77,39 @@ class CycloneDXSchemaParser:
 
     def _transpile_pattern(self, pattern):
         res = pattern.replace('+', r'\+')
-        res = re.sub(r'\{[^}]+\}', r'[a-zA-Z0-9_]+', res)
+        res = re.sub(r'\{[^}]+\}', r'\\w+', res)
         while True:
             new_res = re.sub(r'\[([^\[\]]*)\]', r'(?:\1)?', res)
             if new_res == res: break
             res = new_res
         return res
 
-    def _extract_mode(self, normalized_name):
+    def _extract_mode(self, alg_upper):
         mode_map = {
             "GCM": "gcm", "CCM": "ccm", "CBC": "cbc", "ECB": "ecb",
             "CTR": "ctr", "OFB": "ofb", "CFB": "cfb", "XTS": "xts",
             "POLY1305": "stream",
         }
-        return next((v for k, v in mode_map.items() if k in normalized_name), None)
+        return next((v for k, v in mode_map.items() if k in alg_upper), None)
 
-    def _detect_compound_signature(self, normalized_name):
-        compound_sig_families = {"RSAENCRYPTION": "RSASSA-PKCS1", "RSAPSS": "RSASSA-PSS", "ECDSA": "ECDSA", "DSA": "DSA"}
-        hit = None
-        for suffix, fam in compound_sig_families.items():
-            if normalized_name.endswith(suffix) and normalized_name != suffix:
-                if suffix == "DSA" and normalized_name.endswith("ECDSA"):
-                    continue
-                hit = fam
-                break
-                
-        if not hit:
-            prefixes = {"ECDSA-": "ECDSA", "DSA-": "DSA"}
-            hit = next((fam for prefix, fam in prefixes.items() if normalized_name.startswith(prefix)), None)
-        return hit
-
-    def _assign_security_levels(self, clean_name, bit_len, is_combiner):
+    def _assign_security_levels(self, alg_upper, bit_len, is_combiner):
         nist_level = 0
         classical_level = bit_len
 
-        if "RSA" in clean_name:
+        if "RSA" in alg_upper:
             if bit_len >= 15360: classical_level = 256
             elif bit_len >= 7680: classical_level = 192
             elif bit_len >= 3072: classical_level = 128
             elif bit_len >= 2048: classical_level = 112
             else: classical_level = 80            
-        elif "MLKEM" in clean_name or "KYBER" in clean_name:
+        elif "MLKEM" in alg_upper or "ML-KEM" in alg_upper or "KYBER" in alg_upper:
             classical_level = {512: 128, 768: 192, 1024: 256}.get(bit_len, bit_len)
             nist_level = {512: 1, 768: 3, 1024: 5}.get(bit_len, 0)
-        elif "AES" in clean_name:
+        elif "AES" in alg_upper:
             nist_level = {128: 1, 192: 3, 256: 5}.get(bit_len, 0)
-        elif "SHA" in clean_name:
+        elif "SHA" in alg_upper:
             nist_level = {256: 2, 384: 4, 512: 5}.get(bit_len, 0)
-        elif "EC" in clean_name or "X25519" in clean_name or "X448" in clean_name or "ED25519" in clean_name or "ED448" in clean_name:
+        elif "EC" in alg_upper or "X25519" in alg_upper or "X448" in alg_upper or "ED25519" in alg_upper or "ED448" in alg_upper:
             if bit_len >= 512: classical_level = 256
             elif bit_len >= 384: classical_level = 192
             elif bit_len >= 256: classical_level = 128
@@ -133,13 +119,13 @@ class CycloneDXSchemaParser:
         
         return classical_level, nist_level
     
-    def _handle_implicit_strengths(self, normalized_name, clean_name):
-        if "CHACHA20" in normalized_name: return 256, 5
-        if "X25519" in normalized_name or "SECP256" in normalized_name or "ED25519" in normalized_name: return 128, 0
-        if "SECP384" in normalized_name: return 192, 0
-        if "SECP521" in normalized_name or "X448" in normalized_name or "ED448" in normalized_name: return 256, 0
-        if "SHA1" in clean_name: return 80, 0
-        if "3DES" in normalized_name or "TRIPLEDES" in normalized_name: return 112, 0
+    def _handle_implicit_strengths(self, alg_upper):
+        if "CHACHA20" in alg_upper: return 256, 5
+        if "X25519" in alg_upper or "SECP256" in alg_upper or "ED25519" in alg_upper: return 128, 0
+        if "SECP384" in alg_upper: return 192, 0
+        if "SECP521" in alg_upper or "X448" in alg_upper or "ED448" in alg_upper: return 256, 0
+        if "SHA-1" in alg_upper or "SHA1" in alg_upper: return 80, 0
+        if "3DES" in alg_upper or "TRIPLEDES" in alg_upper: return 112, 0
         return None, 0
 
     def analyze(self, alg_name, isCombiner=False):
@@ -152,27 +138,23 @@ class CycloneDXSchemaParser:
                 "family": None
             }
 
-        normalized_name = alg_name.upper().replace("WITH", "").replace("--", "-").replace("__", "_")
-        clean_name = normalized_name.replace("-", "").replace("_", "")
+        alg_upper = alg_name.upper()
 
         props = {
             "family": None, 
             "primitive": "unknown", 
             "classical_level": None, 
             "nist_level": 0, 
-            "mode": self._extract_mode(normalized_name), 
+            "mode": self._extract_mode(alg_upper), 
             "oid": None, 
             "original_name": alg_name
         }
 
-        # 1. Family & Primitive Assignment
-        if compound_fam := self._detect_compound_signature(normalized_name):
-            props.update({"primitive": "signature", "family": compound_fam, "cryptoFunctions": ["sign", "verify"]})
-        else:
-            for alg in self.algorithms:
-                if alg["regex"].match(normalized_name):
-                    props.update({"family": alg["family"], "primitive": alg["primitive"]})
-                    break
+        # 1. Family & Primitive Assignment (Clean direct regex match)
+        for alg in self.algorithms:
+            if alg["regex"].match(alg_name):
+                props.update({"family": alg["family"], "primitive": alg["primitive"]})
+                break
 
         # 2. Curve Registry Fallback
         if curve_data := self.curves_registry.get(alg_name.lower()):
@@ -181,15 +163,15 @@ class CycloneDXSchemaParser:
             props["original_name"] = curve_data.get("original_name", alg_name)
 
         # 3. Security Levels Extraction
-        if match := re.search(r'(128|192|224|256|384|512|768|1024)', normalized_name):
+        if match := re.search(r'(128|192|224|256|384|512|768|1024|2048|3072|4096|7680|15360)', alg_upper):
             bit_len = int(match.group(1))
-            if props["primitive"] == "signature" and "SHA" in clean_name:
+            if props["primitive"] == "signature" and "SHA" in alg_upper:
                 props["classical_level"] = {256: 128, 384: 192, 512: 256}.get(bit_len, 0)
                 props["nist_level"] = {256: 2, 384: 4, 512: 5}.get(bit_len, 0)
             else:
-                props["classical_level"], props["nist_level"] = self._assign_security_levels(clean_name, bit_len, isCombiner)
+                props["classical_level"], props["nist_level"] = self._assign_security_levels(alg_upper, bit_len, isCombiner)
         else:
-            implicit_classical, implicit_nist = self._handle_implicit_strengths(normalized_name, clean_name)
+            implicit_classical, implicit_nist = self._handle_implicit_strengths(alg_upper)
             if implicit_classical is not None:
                 props["classical_level"] = implicit_classical
                 props["nist_level"] = implicit_nist
@@ -197,9 +179,9 @@ class CycloneDXSchemaParser:
                 props["classical_level"] = 0
 
         # 4. Strict OID Resolution
-        props["oid"] = curve_data.get("oid") if curve_data else self.fallback_oids.get(clean_name)
+        props["oid"] = curve_data.get("oid") if curve_data else self.fallback_oids.get(alg_name)
         if not props["oid"]:
-            props["oid"] = next((v for k, v in self.fallback_oids.items() if k in clean_name), None)
+            props["oid"] = next((v for k, v in self.fallback_oids.items() if k.upper() in alg_upper), None)
 
         return props
 
