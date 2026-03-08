@@ -1,6 +1,8 @@
 import os
 import struct
 import config
+import random
+
 def build_supported_versions_extension():
     body = b'\x02\x03\x04'
     return struct.pack("!HH", 0x002b, len(body)) + body
@@ -67,11 +69,6 @@ def generate_key_share(group_id: int) -> bytes:
             return b""
 
 def generate_valid_mlkem_share(length: int) -> bytes:
-    """
-    Generates a structurally valid ML-KEM / Kyber public key.
-    FIPS 203 requires that all 12-bit polynomial coefficients be < 3329.
-    Using pure os.urandom() fails strict BoringSSL validation.
-    """
     poly_len = length - 32 # The last 32 bytes is the rho seed
     data = bytearray(os.urandom(length))
     
@@ -84,3 +81,31 @@ def generate_valid_mlkem_share(length: int) -> bytes:
         data[i+2] &= 0x7F
         
     return bytes(data)
+
+# RFC 8701 GREASE Values
+GREASE_VALUES = [
+    0x0A0A, 0x1A1A, 0x2A2A, 0x3A3A, 0x4A4A, 0x5A5A, 0x6A6A, 0x7A7A, 
+    0x8A8A, 0x9A9A, 0xAAAA, 0xBABA, 0xCACA, 0xDADA, 0xEAEA, 0xFAFA
+]
+
+def get_grease():
+    return random.choice(GREASE_VALUES)
+
+def build_alpn_extension():
+    # Mimic Chrome: h2, http/1.1
+    alpn_data = b'\x02h2\x08http/1.1'
+    body = struct.pack("!H", len(alpn_data)) + alpn_data
+    return struct.pack("!HH", 0x0010, len(body)) + body
+
+def build_padding_extension(current_hello_size, target_size=512):
+    # RFC 7685: Padding Extension (Type 21 / 0x0015)
+    # 4 bytes for the extension header itself (Type + Length)
+    padding_len = target_size - current_hello_size - 4
+    if padding_len <= 0:
+        # If already larger than 512, pad to the next multiple of 512 or apply a fixed minimum
+        padding_len = (512 - ((current_hello_size + 4) % 512)) % 512
+        if padding_len == 0:
+            return b''
+            
+    body = b'\x00' * padding_len
+    return struct.pack("!HH", 0x0015, len(body)) + body
