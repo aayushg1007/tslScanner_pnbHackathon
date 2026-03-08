@@ -10,6 +10,8 @@ import tls13
 import tls12
 
 from cbomGenerator import CBOMGenerator
+from vexGenerator import VEXGenerator
+
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.asymmetric import rsa, ec, dsa, ed25519, ed448
@@ -222,7 +224,6 @@ async def enumerate_tls13_ciphers_async(host, port, anchor_group_id):
 
     return results
 
-
 async def scan_asset(host):
     print(f"\n[SCAN] Starting scan for asset: {host}")
     asset_inventory = {}
@@ -274,70 +275,6 @@ async def scan_asset(host):
 
     return { host: asset_inventory }
 
-def evaluate_cbom(cbom):
-    print("\n[EVALUATION] Analyzing CBOM for Cryptographic Posture...")
-    
-    components = cbom.get("components", [])
-    
-    tls13_comp = next((c for c in components if c.get("name") == "TLSv1.3"), None)
-    tls12_comp = next((c for c in components if c.get("name") == "TLSv1.2"), None)
-    
-    pqc_supported = False
-    pqc_is_preferred = False
-    preferred_group_name = "None"
-    
-    # Check for PQC algorithms anywhere in components
-    for c in components:
-        if c.get("cryptoProperties", {}).get("assetType") == "algorithm":
-            # Check NIST level or name
-            props = c.get("cryptoProperties", {}).get("algorithmProperties", {})
-            if props.get("nistQuantumSecurityLevel", 0) > 0:
-                pqc_supported = True
-
-    if tls13_comp:
-        # Find default negotiated group ref
-        props = tls13_comp.get("properties", [])
-        def_group_prop = next((p for p in props if p.get("name") == "defaultNegotiatedGroup"), None)
-        
-        if def_group_prop:
-            ref = def_group_prop.get("value")
-            # Resolve ref
-            group_c = next((c for c in components if c.get("bom-ref") == ref), None)
-            if group_c:
-                preferred_group_name = group_c.get("name", "Unknown")
-                # Check if preferred is PQC
-                if "kyber" in preferred_group_name.lower() or "ml-kem" in preferred_group_name.lower():
-                    pqc_is_preferred = True
-
-    tls12_enabled = (tls12_comp is not None)
-
-    status_label = "Vulnerable to HNDL"
-    actionable_rec = "No Post-Quantum extensions detected. Upgrade cryptographic libraries to support ML-KEM."
-
-    if pqc_is_preferred and not tls12_enabled:
-        status_label = "Fully Quantum Safe"
-        actionable_rec = "Post-Quantum Cryptography is the #1 preference and legacy TLS fallback is disabled. Excellent posture."
-    elif pqc_is_preferred and tls12_enabled:
-        status_label = "Vulnerable to HNDL (Protocol Downgrade Risk)"
-        actionable_rec = "CRITICAL: PQC is active and preferred, but TLS 1.2 is still enabled. An active MITM attacker can strip TLS 1.3 to force classical TLS 1.2 negotiation. Disable TLS 1.2."
-    elif pqc_supported:
-        status_label = "Post Quantum Cryptography (PQC) Ready - Misconfigured Priority"
-        actionable_rec = f"PQC is supported, but the server prioritizes classical '{preferred_group_name}'. A passive adversary can record the classical key exchange. Update server config to prioritize ML-KEM."
-    elif not pqc_supported and tls12_enabled:
-        status_label = "Highly Vulnerable to HNDL"
-        actionable_rec = "CRITICAL: Server runs legacy TLS 1.2 exclusively or without PQC. Upgrade infrastructure immediately."
-    elif not pqc_supported and not tls12_enabled:
-        status_label = "Vulnerable to Harvest Now, Decrypt Later"
-        actionable_rec = f"Server uses TLS 1.3 with classical '{preferred_group_name}'. Traffic can be captured now and decrypted later by a quantum computer."
-
-    print(f"    [Status] {status_label}")
-    print(f"    [Recommendation] {actionable_rec}")
-    
-    return {
-        "status": status_label,
-        "recommendation": actionable_rec
-    }
-
 if __name__ == "__main__":
     target = "google.com"
     print(f"[*] Commencing TLS compliance scan on {target}...")
@@ -348,9 +285,9 @@ if __name__ == "__main__":
     generator = CBOMGenerator(target, asset_data)
     final_cbom = generator.generate()
 
-    evaluate_cbom(final_cbom)
-
-    with open(f"cbom_{target}.json", "w") as f:
+    with open(f"out/cbom_{target}.json", "w") as f:
         json.dump(final_cbom, f, indent=2)
 
+    vex_generator = VEXGenerator(f"out/cbom_{target}.json")
+    vex_generator.generate_vex(f"out/vex_{target}.json")
     
