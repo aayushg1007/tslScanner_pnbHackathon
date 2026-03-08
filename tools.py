@@ -1,7 +1,7 @@
 import struct
 from config import *
 import asyncio
-
+import datetime
 def parse_server_hello(data):
     if not data: return None
     if data[0] == TLSRecordType.ALERT:
@@ -83,11 +83,14 @@ def detect_downgrade_marker(random_bytes):
     return None
 
 
-async def async_send_probe(host, port, payload, timeout=3.0, debug=False):
+async def async_send_probe(host, port, payload, timeout=3.0, debug=True):
+    debug_log_path = f"debug-{datetime.datetime.now().strftime('%Y-%m-%d-%H-%M-%S')}.log"
+
     try:
         if debug:
-            print(f"\n[DEBUG] Sending {len(payload)} bytes to {host}:{port}")
-            print(f"[DEBUG] Payload: {payload.hex()}")
+            with open(debug_log_path, "a") as f:
+                f.write(f"\n[DEBUG] Sending {len(payload)} bytes to {host}:{port}")
+                f.write(f"\n[DEBUG] Payload: {payload.hex()}")
 
         reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
         writer.write(payload)
@@ -103,8 +106,9 @@ async def async_send_probe(host, port, payload, timeout=3.0, debug=False):
             except Exception: break
 
         if debug:
-            print(f"[DEBUG] Received {len(response)} bytes")
-            print(f"[DEBUG] Response: {response.hex()}")
+            with open(debug_log_path, "a") as f:
+                f.write(f"\n[DEBUG] Received {len(response)} bytes")
+                f.write(f"\n[DEBUG] Response: {response.hex()}")
 
         try:
             writer.close()
